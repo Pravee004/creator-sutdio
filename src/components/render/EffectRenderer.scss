@@ -1,0 +1,11 @@
+.cs-backdrop-blur-fo {
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.cs-backdrop-blur {
+  inline-size: 100%;
+  block-size: 100%;
+  backdrop-filter: blur(var(--cs-bg-blur, 0px));
+  -webkit-backdrop-filter: blur(var(--cs-bg-blur, 0px));
+}

@@ -1,0 +1,107 @@
+.effect-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+
+  &__row {
+    display: grid;
+    grid-template-columns: 74px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+  }
+
+  &__label {
+    font-size: var(--cs-text-meta);
+    color: var(--cs-text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__field-key {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-inline-size: 0;
+
+    > .cs-numeric,
+    > .property-field__paint-box {
+      flex: 1;
+      min-inline-size: 0;
+    }
+  }
+
+  &__color-native {
+    inline-size: 18px;
+    block-size: 18px;
+    padding: 0;
+    border: 1px solid var(--cs-border-strong);
+    border-radius: 3px;
+    background: transparent;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  &__checkbox {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--cs-text-meta);
+    color: var(--cs-text);
+    cursor: pointer;
+    padding-block: 2px;
+  }
+
+  &__pad {
+    position: relative;
+    inline-size: 100%;
+    block-size: 96px;
+    background: var(--cs-bg-input);
+    border: 1px solid var(--cs-border);
+    border-radius: var(--cs-radius-md);
+    cursor: crosshair;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  &__pad-cross {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(to right, transparent calc(50% - 0.5px), var(--cs-border) calc(50% - 0.5px), var(--cs-border) calc(50% + 0.5px), transparent calc(50% + 0.5px)),
+      linear-gradient(to bottom, transparent calc(50% - 0.5px), var(--cs-border) calc(50% - 0.5px), var(--cs-border) calc(50% + 0.5px), transparent calc(50% + 0.5px));
+    pointer-events: none;
+  }
+
+  &__pad-dot {
+    position: absolute;
+    inset-inline-start: var(--pad-x, 50%);
+    inset-block-start: var(--pad-y, 50%);
+    inline-size: 10px;
+    block-size: 10px;
+    transform: translate(-50%, -50%);
+    border-radius: 999px;
+    background: var(--cs-accent-strong);
+    border: 2px solid var(--cs-bg-elevated);
+    pointer-events: none;
+  }
+
+  &__reset {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    block-size: 26px;
+    border: 1px solid var(--cs-border);
+    border-radius: var(--cs-radius-sm);
+    background: var(--cs-bg-input);
+    color: var(--cs-text-secondary);
+    font-size: var(--cs-text-meta);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--cs-bg-hover);
+      color: var(--cs-text);
+    }
+  }
+}

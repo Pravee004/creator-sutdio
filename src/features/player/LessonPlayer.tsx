@@ -8,6 +8,13 @@ import type { Activity, ObjectId, ProjectDocument, SceneId, SceneObject, Variabl
 import { LessonRuntimeController } from '../../engines/playback';
 import { compileScene } from '../../engines/timeline';
 import { SceneObjectContent } from '../../components/render/SceneObjectContent';
+import {
+  BackgroundBlurBackdrop,
+  ObjectEffectFilterDefs,
+  compute3dSvgMatrix,
+  hasSvgFilterEffects,
+  resolveEvaluatedEffects,
+} from '../../components/render/EffectRenderer';
 import { getEligibleStoryChoices } from '../../engines/interaction';
 import { ArtworkSvgNodes } from '../../components/render/ArtworkRenderer';
 import { VoiceAnswerInput } from './VoiceAnswerInput';
@@ -99,8 +106,15 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
     const rot = t.rotationDeg + ev.offsetRotationDeg;
     const sx = (t.flipX ? -1 : 1) * (t.scale?.x ?? 1) * ev.squashX;
     const sy = (t.flipY ? -1 : 1) * (t.scale?.y ?? 1) * ev.squashY;
+    const resolvedEffects = resolveEvaluatedEffects(obj, ev);
+    const eff3d = resolvedEffects.find(
+      (e): e is Extract<typeof e, { kind: 'transform3d' }> => e.kind === 'transform3d'
+    );
+    const matrix3d = compute3dSvgMatrix(eff3d, cx, cy);
+    const filterId = `cs-player-eff-${obj.id}`;
+    const useFilter = hasSvgFilterEffects(resolvedEffects);
 
-    const transformAttr = `translate(${ev.offsetX} ${ev.offsetY}) rotate(${rot} ${cx} ${cy}) translate(${cx} ${cy}) scale(${sx} ${sy}) translate(${-cx} ${-cy})`;
+    const transformAttr = `translate(${ev.offsetX} ${ev.offsetY}) rotate(${rot} ${cx} ${cy}) translate(${cx} ${cy}) scale(${sx} ${sy}) translate(${-cx} ${-cy})${matrix3d ? ` ${matrix3d}` : ''}`;
 
 
     return (
@@ -130,7 +144,11 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
         }}
         onClick={tap}
       >
-        <SceneObjectContent doc={project} obj={obj} ev={fill ? {...ev,overrideColor:fill} : ev} transform={t} session={session} />
+        <ObjectEffectFilterDefs filterId={filterId} effects={resolvedEffects} />
+        <BackgroundBlurBackdrop x={x} y={y} width={width} height={height} effects={resolvedEffects} />
+        <g filter={useFilter ? `url(#${filterId})` : undefined}>
+          <SceneObjectContent doc={project} obj={obj} ev={fill ? {...ev,overrideColor:fill} : ev} transform={t} session={session} />
+        </g>
         {ev.highlight && <ObjectHighlight effect={ev.highlight} transform={t}/>}
       </g>
     );

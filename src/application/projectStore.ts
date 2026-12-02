@@ -296,6 +296,34 @@ function executeCommandMutation(
       return { ok: true, changedIds: [cmd.objectId] };
     }
 
+    case 'removeObjectEffect': {
+      const obj = draft.objects[cmd.objectId];
+      if (!obj) return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Object not found' }] };
+      if (obj.kind === 'shape' || obj.kind === 'text' || obj.kind === 'dataDisplay') {
+        obj.appearance.effects = obj.appearance.effects.filter((e) => e.id !== cmd.effectId);
+      } else if (obj.appearanceOverride?.effects) {
+        obj.appearanceOverride.effects = obj.appearanceOverride.effects.filter((e) => e.id !== cmd.effectId);
+      }
+      const prefix = `effect:${cmd.effectId}:`;
+      const changedIds: string[] = [cmd.objectId];
+      for (const action of Object.values(draft.actions)) {
+        if (!action || action.target.kind !== 'object' || action.target.objectId !== cmd.objectId) continue;
+        const before = action.channelTracks.length;
+        action.channelTracks = action.channelTracks.filter((c) => !c.property.startsWith(prefix));
+        if (action.channelTracks.length !== before) {
+          changedIds.push(action.id);
+          if (action.channelTracks.length === 0 && action.name.startsWith('Effect:')) {
+            delete draft.actions[action.id];
+            const scene = draft.scenes[action.sceneId];
+            if (scene) {
+              scene.scheduledActionOrder = scene.scheduledActionOrder.filter((id) => id !== action.id);
+            }
+          }
+        }
+      }
+      return { ok: true, changedIds };
+    }
+
     case 'transformObjects': {
       if (cmd.objectIds.length !== cmd.transforms.length) {
         return { ok: false, diagnostics: [{ code: 'INVALID_TRANSFORM', severity: 'error', message: 'Mismatched transform array' }] };

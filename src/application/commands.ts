@@ -50,6 +50,7 @@ export type EditorCommand =
   | { type: 'deleteTrack'; trackId: TrackId }
   | { type: 'addSceneObject'; sceneId: SceneId; trackId?: TrackId; object: SceneObject; range?: TimeRange }
   | { type: 'updateSceneObject'; objectId: ObjectId; patch: Partial<SceneObject> }
+  | { type: 'removeObjectEffect'; objectId: ObjectId; effectId: string }
   | { type: 'transformObjects'; objectIds: ObjectId[]; transforms: Transform[] }
   | { type: 'duplicateObjects'; objectIds: ObjectId[] }
   | { type: 'deleteObjects'; objectIds: ObjectId[]; strategy?: 'rejectIfReferenced' | 'removeExplicitDependencies' }

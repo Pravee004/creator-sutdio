@@ -58,6 +58,7 @@ export interface EvaluatedObjectState {
   appearanceBlend?: {kind:'image';from:AssetId;progress:number}|{kind:'pose';from:PoseId;progress:number};
   highlight?: EvaluatedHighlight;
   textUnits?: EvaluatedTextUnit[];
+  effectParamOverrides?: Record<string, Record<string, unknown>>;
 }
 
 export interface ActiveEventActionInstance {
@@ -108,6 +109,63 @@ export function numericChannelValue(keys: readonly {timeMs:number;value:number|s
     if(time<=right.timeMs)return lerp(Number(left.value),Number(right.value),solveCubicBezierEasing(left.easingToNext,(time-left.timeMs)/Math.max(1,right.timeMs-left.timeMs)));
   }
   return Number(ordered[ordered.length-1]!.value);
+}
+
+function interpolateObjectValues(a: unknown, b: unknown, t: number): unknown {
+  if (typeof a === 'number' && typeof b === 'number') {
+    return Number.isFinite(a) && Number.isFinite(b) ? lerp(a, b, t) : t >= 1 ? b : a;
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.map((item, idx) =>
+      idx < b.length ? interpolateObjectValues(item, b[idx], t) : item
+    );
+  }
+  if (
+    a &&
+    b &&
+    typeof a === 'object' &&
+    typeof b === 'object'
+  ) {
+    const out: Record<string, unknown> = {};
+    const recA = a as Record<string, unknown>;
+    const recB = b as Record<string, unknown>;
+    for (const key of Object.keys(recA)) {
+      out[key] = key in recB ? interpolateObjectValues(recA[key], recB[key], t) : recA[key];
+    }
+    return out;
+  }
+  // Discrete values (modes, booleans, strings, seeds): Hold/Step
+  return t >= 1 ? b : a;
+}
+
+export function effectChannelValue(
+  keys: readonly { timeMs: number; value: number | string; easingToNext: Easing }[],
+  time: number
+): Record<string, unknown> | undefined {
+  const ordered = keys
+    .filter((k) => typeof k.value === 'string' && k.value.startsWith('{'))
+    .sort((a, b) => a.timeMs - b.timeMs);
+  const first = ordered[0];
+  if (!first) return undefined;
+  try {
+    if (time <= first.timeMs) return JSON.parse(String(first.value)) as Record<string, unknown>;
+    for (let i = 1; i < ordered.length; i++) {
+      const left = ordered[i - 1]!;
+      const right = ordered[i]!;
+      if (time <= right.timeMs) {
+        const u = solveCubicBezierEasing(
+          left.easingToNext,
+          (time - left.timeMs) / Math.max(1, right.timeMs - left.timeMs)
+        );
+        const parsedA = JSON.parse(String(left.value)) as Record<string, unknown>;
+        const parsedB = JSON.parse(String(right.value)) as Record<string, unknown>;
+        return interpolateObjectValues(parsedA, parsedB, u) as Record<string, unknown>;
+      }
+    }
+    return JSON.parse(String(ordered[ordered.length - 1]!.value)) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
 }
 
 export function discreteChannelValue(
@@ -499,6 +557,19 @@ export function evaluateSceneVisualState(
       } else if (isEntranceHold) {
         const duration = Math.max(1, endMs - startMs);
         applySingleAction(state, obj.transform, action, 0, duration, false, doc, ++priority);
+      }
+
+      // Evaluate any effect instance keyframes attached to this action
+      const effTime = Math.max(startMs, localTimeMs);
+      for (const ch of action.channelTracks) {
+        if (!ch.property.startsWith('effect:') || ch.keyframes.length === 0) continue;
+        const effectId = ch.property.slice('effect:'.length);
+        if (!effectId) continue;
+        const val = effectChannelValue(ch.keyframes, effTime);
+        if (val) {
+          state.effectParamOverrides ??= {};
+          state.effectParamOverrides[effectId] = val;
+        }
       }
     }
   }

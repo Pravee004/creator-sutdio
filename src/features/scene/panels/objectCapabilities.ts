@@ -51,13 +51,7 @@ export function resolveObjectCapabilities(
   const allFillCapable = objects.every(
     (o) => o.kind === 'shape' || o.kind === 'text' || o.kind === 'dataDisplay'
   );
-  const allEffectCapable = objects.every(
-    (o) =>
-      o.kind === 'shape' ||
-      o.kind === 'text' ||
-      o.kind === 'dataDisplay' ||
-      Boolean(o.appearanceOverride?.effects?.length)
-  );
+  const allEffectCapable = objects.every((o) => o.kind !== 'video');
 
   const single = !isMulti ? objects[0] : undefined;
   const charAsset = single?.kind === 'character' ? doc.assets[single.assetId] : undefined;

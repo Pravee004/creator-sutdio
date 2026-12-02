@@ -77,7 +77,7 @@ describe('ObjectInspector & PropertiesPanel redesign', () => {
       container.querySelectorAll('.cs-prop-section__title')
     ).map((el) => el.textContent);
 
-    expect(headings).toEqual(['Transform', 'Layout', 'Appearance', 'Animations', 'Pose']);
+    expect(headings).toEqual(['Transform', 'Layout', 'Appearance', 'Effects', 'Animations', 'Pose']);
     expect(headings).not.toContain('Motion');
     expect(headings).not.toContain('Appearance actions');
     expect(headings).not.toContain('Poses & Animations');
@@ -153,7 +153,7 @@ describe('ObjectInspector & PropertiesPanel redesign', () => {
       container.querySelectorAll('.cs-prop-section__title')
     ).map((el) => el.textContent);
 
-    expect(headings).toEqual(['Transform', 'Layout', 'Appearance']);
+    expect(headings).toEqual(['Transform', 'Layout', 'Appearance', 'Effects']);
     expect(screen.getByText(/objects selected/i)).toBeInTheDocument();
   });
 
@@ -277,5 +277,29 @@ describe('ObjectInspector & PropertiesPanel redesign', () => {
     expect(screen.getByRole('dialog', { name: 'Burst' })).toBeInTheDocument();
     expect(screen.queryByLabelText('Duration')).toBeNull();
     expect(screen.queryByLabelText('Delay')).toBeNull();
+  });
+
+  it('places one common keyframe diamond on each Effects row and none inside the floating effect editor', () => {
+    const doc = useProjectStore.getState().document!;
+    const ruby = getSceneObjects(doc).find((o) => o.kind === 'character')!;
+    useEditorStore.getState().selectObjects([ruby.id]);
+
+    render(<PropertiesPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add effect' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Drop shadow' }));
+
+    // Common keyframe button exists on the Effects row
+    const commonDiamond = screen.getByRole('button', { name: /animate effect at playhead|remove effect keyframe/i });
+    expect(commonDiamond).toBeInTheDocument();
+    expect(commonDiamond.getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(commonDiamond);
+    expect(commonDiamond.getAttribute('aria-pressed')).toBe('true');
+
+    // Floating editor is open and contains NO keyframe diamond buttons inside it
+    const editorDialog = screen.getByRole('dialog', { name: 'Drop shadow' });
+    expect(editorDialog).toBeInTheDocument();
+    expect(editorDialog.querySelectorAll('.property-field__keyframe')).toHaveLength(0);
   });
 });

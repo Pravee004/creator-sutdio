@@ -30,6 +30,13 @@ import { evaluateSceneVisualState } from '../../engines/actions';
 import { compileScene } from '../../engines/timeline';
 import { SceneObjectContent } from '../../components/render/SceneObjectContent';
 import { ArtworkSvgNodes } from '../../components/render/ArtworkRenderer';
+import {
+  BackgroundBlurBackdrop,
+  ObjectEffectFilterDefs,
+  compute3dSvgMatrix,
+  hasSvgFilterEffects,
+  resolveEvaluatedEffects,
+} from '../../components/render/EffectRenderer';
 import './SceneCanvas.scss';
 
 export const SceneCanvas: React.FC = () => {
@@ -405,7 +412,14 @@ export const SceneCanvas: React.FC = () => {
 
     const sx = (t.flipX ? -1 : 1) * (t.scale?.x ?? 1) * (ev?.squashX ?? 1);
     const sy = (t.flipY ? -1 : 1) * (t.scale?.y ?? 1) * (ev?.squashY ?? 1);
-    const transformAttr = `translate(${ox} ${oy}) rotate(${rot} ${cx} ${cy}) translate(${cx} ${cy}) scale(${sx} ${sy}) translate(${-cx} ${-cy})`;
+    const resolvedEffects = resolveEvaluatedEffects(obj, ev);
+    const eff3d = resolvedEffects.find(
+      (e): e is Extract<typeof e, { kind: 'transform3d' }> => e.kind === 'transform3d'
+    );
+    const matrix3d = compute3dSvgMatrix(eff3d, cx, cy);
+    const transformAttr = `translate(${ox} ${oy}) rotate(${rot} ${cx} ${cy}) translate(${cx} ${cy}) scale(${sx} ${sy}) translate(${-cx} ${-cy})${matrix3d ? ` ${matrix3d}` : ''}`;
+    const filterId = `cs-eff-${obj.id}`;
+    const useFilter = hasSvgFilterEffects(resolvedEffects);
 
     let content = <SceneObjectContent doc={doc} obj={obj} ev={ev} transform={t} />;
     if (obj.kind === 'group') {
@@ -430,6 +444,8 @@ export const SceneCanvas: React.FC = () => {
         onDoubleClick={e=>{if(obj.kind==='text' && !obj.editorLocked && !compiled?.visualItems.some(item=>item.objectId===obj.id && doc.tracks[item.trackId]?.editorLocked)){e.stopPropagation();setTextEditor(obj.id);}}}
         className="cs-canvas-obj"
       >
+        <ObjectEffectFilterDefs filterId={filterId} effects={resolvedEffects} />
+        <BackgroundBlurBackdrop x={x} y={y} width={width} height={height} effects={resolvedEffects} />
         {obj.kind==='text' && textEditor===obj.id ?
           <foreignObject x={x} y={y} width={width} height={height} onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}>
             <textarea className="cs-canvas-text-editor" aria-label="Edit text on canvas" defaultValue={obj.text}
@@ -437,7 +453,7 @@ export const SceneCanvas: React.FC = () => {
               style={{fontSize:obj.style.fontSize,fontFamily:obj.style.fontFamily,fontWeight:obj.style.fontWeight,textAlign:obj.style.align}}
               onBlur={e=>{if(!e.target.dataset.cancel && e.target.value!==obj.text)dispatch({type:'updateSceneObject',objectId:obj.id,patch:{text:e.target.value} as Partial<SceneObject>});setTextEditor(null);}}
               onKeyDown={e=>{if(e.nativeEvent.isComposing)return;if(e.key==='Escape'){e.currentTarget.dataset.cancel='true';e.currentTarget.blur();}else if(e.key==='Enter' && !e.shiftKey){e.preventDefault();e.currentTarget.blur();}}}/>
-          </foreignObject>:content}
+          </foreignObject> : <g filter={useFilter ? `url(#${filterId})` : undefined}>{content}</g>}
         {ev?.highlight && <ObjectHighlight effect={ev.highlight} transform={t}/>}
         {isSelected && (
           <g className="cs-selection-box">

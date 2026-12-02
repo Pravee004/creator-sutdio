@@ -179,11 +179,84 @@ export interface Stroke {
   enabled?: boolean;
 }
 
+export interface EffectRGBA {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+export interface ShadowEffectParams {
+  offset: Point;
+  blur: number;
+  spread: number;
+  color: EffectRGBA;
+}
+
+export interface BlurEffectParams {
+  mode: 'uniform' | 'progressive';
+  radius: number;
+  start: number;
+  end: number;
+  from: Point;
+  to: Point;
+}
+
 export type VisualEffect =
   | { id: string; kind: 'shadow'; offset: Point; blur: number; color: string; opacity: number; enabled?: boolean }
   | { id: string; kind: 'blur'; radius: number; enabled?: boolean }
   | { id: string; kind: 'glow'; radius: number; color: string; opacity: number; enabled?: boolean }
-  | { id: string; kind: 'outline'; width: number; color: string; enabled?: boolean };
+  | { id: string; kind: 'outline'; width: number; color: string; enabled?: boolean }
+  | { id: string; kind: 'innerShadow'; enabled: boolean; params: ShadowEffectParams }
+  | {
+      id: string;
+      kind: 'dropShadow';
+      enabled: boolean;
+      params: ShadowEffectParams & { showBehindTransparentAreas: boolean };
+    }
+  | { id: string; kind: 'layerBlur'; enabled: boolean; params: BlurEffectParams }
+  | { id: string; kind: 'backgroundBlur'; enabled: boolean; params: BlurEffectParams }
+  | {
+      id: string;
+      kind: 'noise';
+      enabled: boolean;
+      params: {
+        mode: 'mono' | 'duo' | 'multi';
+        size: Point;
+        density: number;
+        monoColor: EffectRGBA;
+        duoColors: [EffectRGBA, EffectRGBA];
+        opacity: number;
+        seed: number;
+      };
+    }
+  | {
+      id: string;
+      kind: 'texture';
+      enabled: boolean;
+      params: { size: Point; radius: number; clipToShape: boolean; seed: number };
+    }
+  | {
+      id: string;
+      kind: 'transform3d';
+      enabled: boolean;
+      params: {
+        rotationX: number;
+        rotationY: number;
+        rotationZ: number;
+        depth: number;
+        origin: Point;
+      };
+    };
+
+export type NewEffectKind =
+  | 'innerShadow'
+  | 'dropShadow'
+  | 'layerBlur'
+  | 'backgroundBlur'
+  | 'noise'
+  | 'texture'
+  | 'transform3d';
 
 export interface Appearance {
   opacity: number;
@@ -406,9 +479,22 @@ export type ActionSchedule =
   | { kind: 'sceneTime'; timing: LocalTiming }
   | { kind: 'event'; delayMs: Ms; timing: LocalTiming };
 
+export type EffectChannelProperty = `effect:${string}`;
+
 export interface AnimationChannel {
   id: string;
-  property: 'x' | 'y' | 'rotation' | 'scaleX' | 'scaleY' | 'opacity' | 'color' | 'pose' | 'text' | 'progress';
+  property:
+    | 'x'
+    | 'y'
+    | 'rotation'
+    | 'scaleX'
+    | 'scaleY'
+    | 'opacity'
+    | 'color'
+    | 'pose'
+    | 'text'
+    | 'progress'
+    | EffectChannelProperty;
   keyframes: Keyframe<number | string>[];
 }
 

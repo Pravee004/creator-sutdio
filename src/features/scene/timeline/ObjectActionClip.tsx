@@ -126,5 +126,9 @@ export function ObjectActionClip({
       className="cs-timeline-key" aria-label={'Seek pose key at '+key.timeMs+' ms'} title={key.timeMs+' ms · '+(poses?.[key.value as PoseId]?.name ?? String(key.value))}
       style={{left:(key.timeMs + range.start-start)*scale}} onClick={()=>{select(action.id);useEditorStore.getState().setPlayheadMs(origin+key.timeMs);}}>
       <span/></button>)}
+    {action.channelTracks.filter(c=>c.property.startsWith('effect:')).flatMap(ch=>ch.keyframes.map(key=><button type="button" key={key.id}
+      className="cs-timeline-key" aria-label={'Seek effect key at '+key.timeMs+' ms'} title={key.timeMs+' ms · Effect'}
+      style={{left:(key.timeMs + range.start-start)*scale}} onClick={()=>{select(action.id);useEditorStore.getState().setPlayheadMs(origin+key.timeMs);}}>
+      <span/></button>))}
     </>);
 }

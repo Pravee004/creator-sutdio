@@ -23,16 +23,24 @@ import type {
   Action,
   ActionId,
   CharacterAnimation,
+  NewEffectKind,
   ProjectDocument,
   SceneId,
   SceneObject,
   Stroke,
   TextStyle,
+  VisualEffect,
 } from '../../../domain/models';
 import { useProjectStore } from '../../../application/projectStore';
 import { useEditorStore } from '../../../application/editorStore';
 import { assignAnimation } from '../../../application/assignAnimation';
 import { createDefaultStyleSpec, type PresetDefinition } from '../../../engines/animationRegistry';
+import {
+  EFFECT_LABELS,
+  buildEffectsPatch,
+  createDefaultEffect,
+  getObjectEffects,
+} from '../../../engines/effectRegistry';
 import { getObjectClip, getObjectLocalActions } from '../../../engines/timeline';
 import { PropertySection } from '../../../components/ui/PropertySection';
 import { NumericScrubInput } from '../../../components/ui/NumericScrubInput';
@@ -45,6 +53,13 @@ import { ArtworkThumbnail } from '../../../components/render/ArtworkRenderer';
 import { actionPresets } from './ActionShelf';
 import { AnimationPickerPopover } from './AnimationPickerPopover';
 import { StyleEditorPopover } from './StyleEditorPopover';
+import { EffectPickerPopover } from './EffectPickerPopover';
+import { EffectEditorPopover } from './EffectEditorPopover';
+import {
+  commitEffectInstanceUpdate,
+  getEffectInstanceKeyframeContext,
+  toggleEffectInstanceKeyframe,
+} from './effectKeyframeAdapter';
 import { PoseSequenceEditor } from './PoseSequenceEditor';
 import { resolveObjectCapabilities } from './objectCapabilities';
 import {
@@ -138,6 +153,11 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
   const [editingStyleActionId, setEditingStyleActionId] = useState<ActionId | null>(null);
   const [styleAnchorEl, setStyleAnchorEl] = useState<HTMLElement | null>(null);
   const [animError, setAnimError] = useState<string | null>(null);
+
+  const [effectPickerOpen, setEffectPickerOpen] = useState(false);
+  const effectPickerAnchorRef = useRef<HTMLButtonElement>(null);
+  const [editingEffectId, setEditingEffectId] = useState<string | null>(null);
+  const [effectEditorAnchorEl, setEffectEditorAnchorEl] = useState<HTMLElement | null>(null);
 
   const [creatingAnim, setCreatingAnim] = useState(false);
   const [editingAnimation, setEditingAnimation] = useState<CharacterAnimation['id'] | null>(null);
@@ -257,10 +277,8 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
     firstStroke?.paint.kind === 'solid' ? firstStroke.paint.color.toUpperCase() : '#1E293B';
   const firstStrokeOpacity = Math.round((firstStroke?.paint.opacity ?? 1) * 100);
 
-  const effectsList =
-    !caps.isMulti && (primary.kind === 'shape' || primary.kind === 'text' || primary.kind === 'dataDisplay')
-      ? primary.appearance.effects
-      : primary.appearanceOverride?.effects ?? [];
+  const effectsList = !caps.isMulti ? getObjectEffects(primary) : [];
+  const editingEffect = effectsList.find((e) => e.id === editingEffectId);
 
   const updateScaleAxis = (axis: 'x' | 'y', pct: number, previewOnly: boolean) => {
     const nextRatio = Math.max(0.01, pct / 100);
@@ -1253,19 +1271,161 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
       {caps.effects && (
         <PropertySection
           title="Effects"
-          onAdd={() => {}}
-          addDisabled={true}
-          addLabel="Add effect"
-          addTitle="Visual effects rendering is not yet supported"
+          badge={effectsList.length || undefined}
+          headerActions={
+            !caps.isMulti ? (
+              <button
+                ref={effectPickerAnchorRef}
+                type="button"
+                className="cs-prop-section__add"
+                title="Add effect"
+                aria-label="Add effect"
+                aria-expanded={effectPickerOpen}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setEffectPickerOpen((v) => !v);
+                }}
+              >
+                <Plus size={14} />
+              </button>
+            ) : undefined
+          }
         >
-          {effectsList.length === 0 ? (
+          {caps.isMulti ? (
+            <div className="property-field__empty">
+              Multi-selection effect editing is disabled
+            </div>
+          ) : effectsList.length === 0 ? (
             <div className="property-field__empty">No effects</div>
           ) : (
-            effectsList.map((eff) => (
-              <div key={eff.id} className="property-field__action-row">
-                <span className="property-field__action-main">{eff.kind}</span>
-              </div>
-            ))
+            effectsList.map((eff) => {
+              const effCtx = getEffectInstanceKeyframeContext(doc, sceneId, primary, eff, playheadMs);
+              const isEnabled = eff.enabled !== false;
+              return (
+                <div key={eff.id} className="property-field__action-row">
+                  <button
+                    type="button"
+                    className="property-field__action-main"
+                    onClick={(e) => {
+                      setEffectEditorAnchorEl(e.currentTarget);
+                      setEditingEffectId((cur) => (cur === eff.id ? null : eff.id));
+                    }}
+                  >
+                    <span>{EFFECT_LABELS[eff.kind]}</span>
+                  </button>
+                  <KeyframeButton
+                    state={effCtx.state}
+                    label={EFFECT_LABELS[eff.kind]}
+                    tooltip={effCtx.tooltip}
+                    onClick={() =>
+                      toggleEffectInstanceKeyframe(doc, sceneId, primary, eff, playheadMs, dispatch)
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="property-field__icon-btn"
+                    aria-label={isEnabled ? `Disable ${EFFECT_LABELS[eff.kind]}` : `Enable ${EFFECT_LABELS[eff.kind]}`}
+                    title={isEnabled ? 'Disable effect' : 'Enable effect'}
+                    onClick={() => {
+                      const nextList: VisualEffect[] = effectsList.map((item) =>
+                        item.id === eff.id ? { ...item, enabled: !isEnabled } : item
+                      );
+                      dispatch(
+                        {
+                          type: 'updateSceneObject',
+                          objectId: primary.id,
+                          patch: buildEffectsPatch(primary, nextList),
+                        },
+                        isEnabled ? 'Disable effect' : 'Enable effect'
+                      );
+                    }}
+                  >
+                    {isEnabled ? <Eye size={12} /> : <EyeOff size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="property-field__icon-btn"
+                    aria-label={`Remove ${EFFECT_LABELS[eff.kind]}`}
+                    title="Remove effect"
+                    onClick={() => {
+                      if (editingEffectId === eff.id) setEditingEffectId(null);
+                      dispatch(
+                        { type: 'removeObjectEffect', objectId: primary.id, effectId: eff.id },
+                        `Remove ${EFFECT_LABELS[eff.kind]}`
+                      );
+                    }}
+                  >
+                    <Minus size={12} />
+                  </button>
+                </div>
+              );
+            })
+          )}
+
+          {!caps.isMulti && (
+            <EffectPickerPopover
+              open={effectPickerOpen}
+              anchorEl={effectPickerAnchorRef.current}
+              onClose={() => setEffectPickerOpen(false)}
+              onSelect={(kind: NewEffectKind) => {
+                setEffectPickerOpen(false);
+                if (kind === 'transform3d') {
+                  const existing = effectsList.find((e) => e.kind === 'transform3d');
+                  if (existing) {
+                    setEffectEditorAnchorEl(effectPickerAnchorRef.current);
+                    setEditingEffectId(existing.id);
+                    return;
+                  }
+                }
+                const newEff = createDefaultEffect(kind, createId('eff'));
+                const nextList = [...effectsList, newEff];
+                dispatch(
+                  {
+                    type: 'updateSceneObject',
+                    objectId: primary.id,
+                    patch: buildEffectsPatch(primary, nextList),
+                  },
+                  `Add ${EFFECT_LABELS[kind]}`
+                );
+                setEffectEditorAnchorEl(effectPickerAnchorRef.current);
+                setEditingEffectId(newEff.id);
+              }}
+            />
+          )}
+
+          {!caps.isMulti && editingEffect && (
+            <EffectEditorPopover
+              open={true}
+              anchorEl={effectEditorAnchorEl ?? effectPickerAnchorRef.current}
+              effect={
+                getEffectInstanceKeyframeContext(doc, sceneId, primary, editingEffect, playheadMs)
+                  .evaluatedEffect
+              }
+              onUpdateEffect={(nextEff) => {
+                commitEffectInstanceUpdate(
+                  doc,
+                  sceneId,
+                  primary,
+                  nextEff,
+                  playheadMs,
+                  (updated) => {
+                    const nextList = effectsList.map((item) =>
+                      item.id === updated.id ? updated : item
+                    );
+                    dispatch(
+                      {
+                        type: 'updateSceneObject',
+                        objectId: primary.id,
+                        patch: buildEffectsPatch(primary, nextList),
+                      },
+                      `Edit ${EFFECT_LABELS[updated.kind]}`
+                    );
+                  },
+                  dispatch
+                );
+              }}
+              onClose={() => setEditingEffectId(null)}
+            />
           )}
         </PropertySection>
       )}
