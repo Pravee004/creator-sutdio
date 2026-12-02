@@ -49,14 +49,33 @@
 }
 
 .cs-timeline {
+  position: relative;
   display: flex;
   flex-direction: column;
-  block-size: var(--cs-timeline-height);
+  block-size: var(--cs-timeline-height, 260px);
   min-block-size: 160px;
 
   &--collapsed {
     block-size: 36px;
     min-block-size: 36px;
+  }
+
+  &__height-resizer {
+    position: absolute;
+    inset-block-start: -3px;
+    inset-inline: 0;
+    block-size: 6px;
+    cursor: ns-resize;
+    z-index: 20;
+
+    &:hover::after {
+      content: '';
+      position: absolute;
+      inset-block-start: 2px;
+      inset-inline: 0;
+      block-size: 2px;
+      background: var(--cs-accent);
+    }
   }
 
   &__toolbar {
@@ -95,14 +114,33 @@
   }
 
   &__headers {
-    inline-size: 160px;
+    inline-size: var(--cs-timeline-header-width, 210px);
+    min-inline-size: 140px;
+    max-inline-size: 360px;
     flex-shrink: 0;
-    border-inline-end: 1px solid var(--cs-border);
     background: var(--cs-bg-panel);
     overflow-y: auto;
   }
 
+  &__col-resizer {
+    inline-size: 4px;
+    flex-shrink: 0;
+    cursor: ew-resize;
+    background: var(--cs-border);
+    transition: background 120ms ease;
+
+    &:hover {
+      background: var(--cs-accent);
+    }
+  }
+
   &__ruler-spacer {
+    display: flex;
+    align-items: center;
+    padding-inline: 10px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cs-text-secondary);
     block-size: 24px;
     border-block-end: 1px solid var(--cs-border);
   }
@@ -139,10 +177,26 @@
   &__playhead {
     position: absolute;
     inset-block: 0;
-    inline-size: 2px;
+    inline-size: 1.5px;
     background: var(--cs-playhead);
     pointer-events: none;
     z-index: 10;
+
+    &--recording {
+      background: var(--cs-danger);
+    }
+  }
+
+  &__playhead-cap {
+    position: absolute;
+    inset-block-end: 0;
+    inline-size: 9px;
+    block-size: 10px;
+    transform: translateX(-50%);
+    background: var(--cs-playhead);
+    clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%);
+    pointer-events: none;
+    z-index: 12;
 
     &--recording {
       background: var(--cs-danger);
@@ -272,6 +326,43 @@
   }
 }
 
+.cs-motion-lifetime {
+  position: absolute;
+  inset-block-start: 50%;
+  block-size: 8px;
+  transform: translateY(-50%);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--cs-accent) 26%, var(--cs-bg-elevated));
+  border: 1px solid color-mix(in srgb, var(--cs-accent) 55%, var(--cs-border));
+  cursor: grab;
+  user-select: none;
+
+  &:hover {
+    border-color: var(--cs-accent);
+  }
+
+  &--selected {
+    background: color-mix(in srgb, var(--cs-accent) 42%, var(--cs-bg-elevated));
+    border-color: var(--cs-accent-strong);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--cs-accent) 40%, transparent);
+  }
+
+  &__trim {
+    position: absolute;
+    inset-block: -4px;
+    inline-size: 6px;
+    cursor: ew-resize;
+
+    &--left {
+      inset-inline-start: -2px;
+    }
+
+    &--right {
+      inset-inline-end: -2px;
+    }
+  }
+}
+
 .cs-motion-summary-key {
   position: absolute;
   inset-block-start: 50%;
@@ -280,16 +371,45 @@
   background: var(--cs-text);
   transform: translate(-50%, -50%) rotate(45deg);
   pointer-events: none;
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
-.cs-motion-span-line {
+.cs-motion-segment {
   position: absolute;
   inset-block-start: 50%;
-  block-size: 2px;
+  block-size: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   transform: translateY(-50%);
-  background: color-mix(in srgb, var(--cs-accent) 55%, transparent);
-  pointer-events: none;
+  cursor: pointer;
+  z-index: 1;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline: 0;
+    block-size: 2px;
+    transform: translateY(-50%);
+    background: color-mix(in srgb, var(--cs-accent) 65%, transparent);
+    border-radius: 1px;
+  }
+
+  &--hold::after {
+    background: transparent;
+    border-block-start: 2px dashed color-mix(in srgb, var(--cs-text-secondary) 70%, transparent);
+  }
+
+  &--spring::after {
+    background: color-mix(in srgb, var(--cs-accent-strong) 85%, transparent);
+  }
+
+  &:hover::after,
+  &--selected::after {
+    block-size: 3px;
+    background: var(--cs-accent-strong);
+  }
 }
 
 .cs-motion-key {
@@ -302,33 +422,40 @@
 
 .cs-motion-preset-bar {
   position: absolute;
-  inset-block-start: 5px;
-  block-size: 18px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--cs-accent) 45%, var(--cs-bg-elevated));
+  inset-block-start: 50%;
+  block-size: 12px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--cs-accent) 42%, var(--cs-bg-elevated));
   border: 1px solid var(--cs-accent);
-  color: var(--cs-text);
-  font-size: 10px;
-  display: flex;
-  align-items: center;
-  padding-inline: 6px;
   cursor: grab;
-  overflow: hidden;
+
+  &:hover {
+    border-color: var(--cs-accent-strong);
+  }
 
   &--selected {
     border-color: var(--cs-text);
     background: var(--cs-accent);
-    color: var(--cs-on-accent);
   }
 
   &--disabled {
     opacity: 0.45;
   }
 
-  > span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  &__trim {
+    position: absolute;
+    inset-block: -2px;
+    inline-size: 6px;
+    cursor: ew-resize;
+
+    &--left {
+      inset-inline-start: 0;
+    }
+
+    &--right {
+      inset-inline-end: 0;
+    }
   }
 }
 
@@ -450,7 +577,6 @@
 }
 
 .cs-timeline {
-  block-size: clamp(240px, 28.5vh, 400px);
   &--collapsed { block-size: 36px; }
   &__ruler, &__ruler-spacer { position: sticky; top: 0; z-index: 11; background: var(--cs-bg-elevated); }
   &__timecode { font-family: var(--cs-font-mono); }

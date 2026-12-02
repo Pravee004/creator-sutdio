@@ -11,6 +11,7 @@ import type {
   ProjectDocument,
   RuleId,
   SceneId,
+  SceneObject,
   TrackId,
 } from '../../../domain/models';
 import { EFFECT_LABELS, getObjectEffects } from '../../../engines/effectRegistry';
@@ -67,6 +68,7 @@ export interface TimelineLayerRow {
   id: string;
   kind: 'layer';
   objectId: ObjectId;
+  objectKind: SceneObject['kind'];
   clipId: ClipId;
   trackId: TrackId;
   label: string;
@@ -261,6 +263,7 @@ export function buildTimelineRows(
           id: `row_layer_${obj.id}`,
           kind: 'layer',
           objectId: obj.id,
+          objectKind: obj.kind,
           clipId: clip.id,
           trackId: trk.id,
           label: obj.name,
