@@ -1,0 +1,1483 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
+  Eye,
+  EyeOff,
+  FlipHorizontal2,
+  FlipVertical2,
+  Italic,
+  Minus,
+  MoreHorizontal,
+  MoveHorizontal,
+  MoveRight,
+  MoveVertical,
+  Plus,
+  RotateCcw,
+  Underline,
+} from 'lucide-react';
+import type {
+  Action,
+  CharacterAnimation,
+  ProjectDocument,
+  SceneId,
+  SceneObject,
+  Stroke,
+  TextStyle,
+} from '../../../domain/models';
+import { useProjectStore } from '../../../application/projectStore';
+import { useEditorStore } from '../../../application/editorStore';
+import { addObjectAction } from '../../../application/addObjectAction';
+import { assignAnimation } from '../../../application/assignAnimation';
+import { getObjectLocalActions } from '../../../engines/timeline';
+import { PropertySection } from '../../../components/ui/PropertySection';
+import { NumericScrubInput } from '../../../components/ui/NumericScrubInput';
+import { KeyframeButton } from '../../../components/ui/KeyframeButton';
+import { RatioLockButton } from '../../../components/ui/RatioLockButton';
+import { PropertyPopover } from '../../../components/ui/PropertyPopover';
+import { ColorPicker } from '../../../components/ui/ColorPicker';
+import { SegmentedControl } from '../../../components/ui/SegmentedControl';
+import { ArtworkThumbnail } from '../../../components/render/ArtworkRenderer';
+import { actionPresets, availablePresets } from './ActionShelf';
+import { PoseSequenceEditor } from './PoseSequenceEditor';
+import { resolveObjectCapabilities } from './objectCapabilities';
+import {
+  commitOpacityValue,
+  commitPoseSelection,
+  getOpacityKeyframeContext,
+  getPoseKeyframeContext,
+  toggleOpacityKeyframe,
+  togglePoseKeyframe,
+} from './keyframeAdapter';
+import './ObjectInspector.scss';
+
+export interface ObjectInspectorProps {
+  doc: ProjectDocument;
+  sceneId: SceneId;
+  objects: SceneObject[];
+}
+
+const SIZE_PRESETS: { label: string; size: number }[] = [
+  { label: 'XS · 96 × 96', size: 96 },
+  { label: 'S · 160 × 160', size: 160 },
+  { label: 'M · 240 × 240', size: 240 },
+  { label: 'L · 360 × 360', size: 360 },
+  { label: 'XL · 520 × 520', size: 520 },
+];
+
+const FONT_FAMILIES = ['Inter', 'system-ui', 'Georgia', 'ui-monospace'];
+
+const FONT_WEIGHTS = [
+  { value: 400, label: 'Regular' },
+  { value: 500, label: 'Medium' },
+  { value: 600, label: 'Semibold' },
+  { value: 700, label: 'Bold' },
+];
+
+function commonNumber(
+  objects: readonly SceneObject[],
+  getter: (o: SceneObject) => number
+): number | 'mixed' {
+  if (objects.length === 0) return 'mixed';
+  const first = getter(objects[0]!);
+  for (let i = 1; i < objects.length; i++) {
+    if (Math.abs(getter(objects[i]!) - first) > 0.001) return 'mixed';
+  }
+  return first;
+}
+
+function commonBoolean(
+  objects: readonly SceneObject[],
+  getter: (o: SceneObject) => boolean
+): boolean | 'mixed' {
+  if (objects.length === 0) return 'mixed';
+  const first = getter(objects[0]!);
+  for (let i = 1; i < objects.length; i++) {
+    if (getter(objects[i]!) !== first) return 'mixed';
+  }
+  return first;
+}
+
+function roundTo(val: number, decimals = 1): number {
+  const factor = 10 ** decimals;
+  return Math.round(val * factor) / factor;
+}
+
+export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
+  doc,
+  sceneId,
+  objects,
+}) => {
+  const dispatch = useProjectStore((s) => s.dispatch);
+  const playheadMs = useEditorStore((s) => s.playheadMs);
+  const selectAction = useEditorStore((s) => s.selectAction);
+  const openObjectTimeline = useEditorStore((s) => s.openObjectTimeline);
+  const setTransientTransform = useEditorStore((s) => s.setTransientTransform);
+  const clearTransientTransforms = useEditorStore((s) => s.clearTransientTransforms);
+
+  const [scaleLinked, setScaleLinked] = useState(true);
+  const [dimLinked, setDimLinked] = useState(false);
+
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const layoutMenuAnchorRef = useRef<HTMLButtonElement>(null);
+
+  const [fillPopoverOpen, setFillPopoverOpen] = useState(false);
+  const fillAnchorRef = useRef<HTMLButtonElement>(null);
+
+  const [strokePopoverOpen, setStrokePopoverOpen] = useState(false);
+  const strokeAnchorRef = useRef<HTMLButtonElement>(null);
+
+  const [animMenuOpen, setAnimMenuOpen] = useState(false);
+  const animAnchorRef = useRef<HTMLButtonElement>(null);
+
+  const [creatingAnim, setCreatingAnim] = useState(false);
+  const [editingAnimation, setEditingAnimation] = useState<CharacterAnimation['id'] | null>(null);
+
+  const primary = objects[0];
+  const caps = useMemo(() => resolveObjectCapabilities(objects, doc), [objects, doc]);
+
+  if (!primary) return null;
+
+  const canvasW = doc.settings.canvas.width;
+  const canvasH = doc.settings.canvas.height;
+  const objectIds = objects.map((o) => o.id);
+
+  const commitTransforms = (
+    updater: (o: SceneObject) => SceneObject['transform'],
+    label: string
+  ) => {
+    clearTransientTransforms();
+    dispatch(
+      {
+        type: 'transformObjects',
+        objectIds,
+        transforms: objects.map(updater),
+      },
+      label
+    );
+  };
+
+  const previewTransforms = (updater: (o: SceneObject) => SceneObject['transform']) => {
+    for (const o of objects) {
+      setTransientTransform(o.id, updater(o));
+    }
+  };
+
+  // --- Transform values ---
+  const xPct = commonNumber(objects, (o) => roundTo((o.transform.position.x / canvasW) * 100));
+  const yPct = commonNumber(objects, (o) => roundTo((o.transform.position.y / canvasH) * 100));
+  const scaleXPct = commonNumber(objects, (o) => roundTo((o.transform.scale?.x ?? 1) * 100));
+  const scaleYPct = commonNumber(objects, (o) => roundTo((o.transform.scale?.y ?? 1) * 100));
+  const rotationDeg = commonNumber(objects, (o) => roundTo(o.transform.rotationDeg));
+
+  // --- Layout values ---
+  const widthPx = commonNumber(objects, (o) => roundTo(o.transform.size.width));
+  const heightPx = commonNumber(objects, (o) => roundTo(o.transform.size.height));
+
+  // --- Appearance values ---
+  const initiallyVisible = commonBoolean(objects, (o) => o.initiallyVisible);
+  const opacityCtx = !caps.isMulti
+    ? getOpacityKeyframeContext(doc, sceneId, primary, playheadMs)
+    : undefined;
+  const displayOpacityPct = !caps.isMulti && opacityCtx
+    ? Math.round(opacityCtx.evaluatedOpacity * 100)
+    : commonNumber(objects, (o) => Math.round(o.opacity * 100));
+
+  const cornerRadius = caps.cornerRadius
+    ? commonNumber(objects, (o) =>
+        o.kind === 'shape' && o.geometry.kind === 'rectangle' ? o.geometry.radius : 0
+      )
+    : 0;
+
+  // --- Character & Animations ---
+  const localActions = !caps.isMulti
+    ? getObjectLocalActions(doc, sceneId, primary.id).filter(
+        (a) =>
+          !(
+            a.category === 'appearance' &&
+            a.spec.type === 'changePose' &&
+            a.channelTracks.some((c) => c.property === 'pose')
+          )
+      )
+    : [];
+  const poseCtx =
+    !caps.isMulti && primary.kind === 'character'
+      ? getPoseKeyframeContext(doc, sceneId, primary, playheadMs)
+      : undefined;
+  const charAsset = !caps.isMulti && primary.kind === 'character' ? doc.assets[primary.assetId] : undefined;
+  const charPoses =
+    charAsset?.kind === 'character'
+      ? charAsset.poseIds.map((pid) => doc.poses[pid]).filter((p): p is NonNullable<typeof p> => Boolean(p))
+      : [];
+  const charAnims =
+    charAsset?.kind === 'character'
+      ? charAsset.animationIds.map((aid) => doc.animations[aid]).filter((a): a is NonNullable<typeof a> => Boolean(a))
+      : [];
+
+  // --- Typography (single or shared text/dataDisplay) ---
+  const textObj =
+    caps.typography && !caps.isMulti && (primary.kind === 'text' || primary.kind === 'dataDisplay')
+      ? primary
+      : undefined;
+
+  const updateTextStyle = (patch: Partial<TextStyle>) => {
+    for (const o of objects) {
+      if (o.kind === 'text' || o.kind === 'dataDisplay') {
+        dispatch({
+          type: 'updateSceneObject',
+          objectId: o.id,
+          patch: { style: { ...o.style, ...patch } } as Partial<SceneObject>,
+        });
+      }
+    }
+  };
+
+  // --- Fill & Stroke (single fill/stroke-capable object) ---
+  const paintObj =
+    caps.fill && !caps.isMulti && (primary.kind === 'shape' || primary.kind === 'text' || primary.kind === 'dataDisplay')
+      ? primary
+      : undefined;
+  const firstFill = paintObj?.appearance.fills[0];
+  const firstFillColor =
+    firstFill?.paint.kind === 'solid' ? firstFill.paint.color.toUpperCase() : '#8B7CF6';
+  const firstFillOpacity = Math.round((firstFill?.paint.opacity ?? 1) * 100);
+
+  const strokeObj = caps.stroke && !caps.isMulti && primary.kind === 'shape' ? primary : undefined;
+  const firstStroke = strokeObj?.appearance.strokes[0];
+  const firstStrokeColor =
+    firstStroke?.paint.kind === 'solid' ? firstStroke.paint.color.toUpperCase() : '#1E293B';
+  const firstStrokeOpacity = Math.round((firstStroke?.paint.opacity ?? 1) * 100);
+
+  const effectsList =
+    !caps.isMulti && (primary.kind === 'shape' || primary.kind === 'text' || primary.kind === 'dataDisplay')
+      ? primary.appearance.effects
+      : primary.appearanceOverride?.effects ?? [];
+
+  const updateScaleAxis = (axis: 'x' | 'y', pct: number, previewOnly: boolean) => {
+    const nextRatio = Math.max(0.01, pct / 100);
+    const updater = (o: SceneObject) => {
+      const curX = o.transform.scale?.x ?? 1;
+      const curY = o.transform.scale?.y ?? 1;
+      if (scaleLinked) {
+        const prev = axis === 'x' ? curX : curY;
+        const factor = prev > 0 ? nextRatio / prev : 1;
+        return {
+          ...o.transform,
+          scale: {
+            x: axis === 'x' ? nextRatio : roundTo(Math.max(0.01, curX * factor), 3),
+            y: axis === 'y' ? nextRatio : roundTo(Math.max(0.01, curY * factor), 3),
+          },
+        };
+      }
+      return {
+        ...o.transform,
+        scale: {
+          x: axis === 'x' ? nextRatio : curX,
+          y: axis === 'y' ? nextRatio : curY,
+        },
+      };
+    };
+    if (previewOnly) previewTransforms(updater);
+    else commitTransforms(updater, 'Scale objects');
+  };
+
+  const updateDimensionAxis = (axis: 'width' | 'height', px: number, previewOnly: boolean) => {
+    const clamped = Math.max(16, px);
+    const updater = (o: SceneObject) => {
+      const { width, height } = o.transform.size;
+      if (dimLinked) {
+        const ratio = axis === 'width' ? (width > 0 ? height / width : 1) : height > 0 ? width / height : 1;
+        return {
+          ...o.transform,
+          size: {
+            width: axis === 'width' ? clamped : Math.max(16, Math.round(clamped * ratio)),
+            height: axis === 'height' ? clamped : Math.max(16, Math.round(clamped * ratio)),
+          },
+        };
+      }
+      return {
+        ...o.transform,
+        size: {
+          width: axis === 'width' ? clamped : width,
+          height: axis === 'height' ? clamped : height,
+        },
+      };
+    };
+    if (previewOnly) previewTransforms(updater);
+    else commitTransforms(updater, 'Resize objects');
+  };
+
+  return (
+    <div className="property-panel">
+      {/* Header */}
+      <div className="property-panel__header">
+        {caps.isMulti ? (
+          <>
+            <span className="property-panel__multi-title" title={`${objects.length} objects selected`}>
+              {objects.length} objects selected
+            </span>
+            <span className="property-panel__type-badge">multi</span>
+          </>
+        ) : (
+          <>
+            <input
+              key={primary.id + primary.name}
+              className="property-panel__name"
+              aria-label="Object name"
+              title={primary.name}
+              defaultValue={primary.name}
+              maxLength={120}
+              onBlur={(e) => {
+                const name = e.target.value.trim();
+                if (name && name !== primary.name) {
+                  dispatch({ type: 'updateSceneObject', objectId: primary.id, patch: { name } });
+                } else {
+                  e.target.value = primary.name;
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur();
+                if (e.key === 'Escape') {
+                  e.currentTarget.value = primary.name;
+                  e.currentTarget.blur();
+                }
+              }}
+            />
+            <span className="property-panel__type-badge">{primary.kind}</span>
+          </>
+        )}
+      </div>
+
+      {/* 1. Transform */}
+      {caps.transform && (
+        <PropertySection title="Transform">
+          <div className="property-field__group">
+            <span className="property-field__sublabel">Position</span>
+            <div className="property-field__pair-key">
+              <NumericScrubInput
+                label="X"
+                ariaLabel="Position X"
+                value={xPct}
+                unit="%"
+                step={0.5}
+                onPreview={(pct) =>
+                  previewTransforms((o) => ({
+                    ...o.transform,
+                    position: { ...o.transform.position, x: Math.round((pct / 100) * canvasW) },
+                  }))
+                }
+                onChange={(pct) =>
+                  commitTransforms(
+                    (o) => ({
+                      ...o.transform,
+                      position: { ...o.transform.position, x: Math.round((pct / 100) * canvasW) },
+                    }),
+                    'Move X'
+                  )
+                }
+              />
+              <NumericScrubInput
+                label="Y"
+                ariaLabel="Position Y"
+                value={yPct}
+                unit="%"
+                step={0.5}
+                onPreview={(pct) =>
+                  previewTransforms((o) => ({
+                    ...o.transform,
+                    position: { ...o.transform.position, y: Math.round((pct / 100) * canvasH) },
+                  }))
+                }
+                onChange={(pct) =>
+                  commitTransforms(
+                    (o) => ({
+                      ...o.transform,
+                      position: { ...o.transform.position, y: Math.round((pct / 100) * canvasH) },
+                    }),
+                    'Move Y'
+                  )
+                }
+              />
+              <KeyframeButton
+                state="unavailable"
+                label="Position"
+                tooltip="Position keyframing is not yet supported in the motion engine"
+              />
+            </div>
+          </div>
+
+          <div className="property-field__group">
+            <span className="property-field__sublabel">Scale</span>
+            <div className="property-field__pair-key-lock">
+              <NumericScrubInput
+                label="Scale X"
+                icon={<MoveHorizontal size={12} />}
+                ariaLabel="Scale X"
+                value={scaleXPct}
+                min={1}
+                max={1000}
+                unit="%"
+                onPreview={(pct) => updateScaleAxis('x', pct, true)}
+                onChange={(pct) => updateScaleAxis('x', pct, false)}
+              />
+              <NumericScrubInput
+                label="Scale Y"
+                icon={<MoveVertical size={12} />}
+                ariaLabel="Scale Y"
+                value={scaleYPct}
+                min={1}
+                max={1000}
+                unit="%"
+                onPreview={(pct) => updateScaleAxis('y', pct, true)}
+                onChange={(pct) => updateScaleAxis('y', pct, false)}
+              />
+              <KeyframeButton
+                state="unavailable"
+                label="Scale"
+                tooltip="Scale keyframing is not yet supported in the motion engine"
+              />
+              <RatioLockButton
+                locked={scaleLinked}
+                label="Link scale proportions"
+                onToggle={() => setScaleLinked((v) => !v)}
+              />
+            </div>
+          </div>
+
+          <div className="property-field__group">
+            <span className="property-field__sublabel">Rotation</span>
+            <div className="property-field__rot-row">
+              <NumericScrubInput
+                label="∠"
+                ariaLabel="Rotation"
+                value={rotationDeg}
+                unit="°"
+                onPreview={(deg) =>
+                  previewTransforms((o) => ({ ...o.transform, rotationDeg: deg }))
+                }
+                onChange={(deg) =>
+                  commitTransforms((o) => ({ ...o.transform, rotationDeg: deg }), 'Rotate')
+                }
+              />
+              <KeyframeButton
+                state="unavailable"
+                label="Rotation"
+                tooltip="Rotation keyframing is not yet supported in the motion engine"
+              />
+              <div className="property-field__icon-group">
+                <button
+                  type="button"
+                  className="property-field__icon-btn"
+                  title="Reset rotation"
+                  aria-label="Reset rotation"
+                  onClick={() =>
+                    commitTransforms((o) => ({ ...o.transform, rotationDeg: 0 }), 'Reset rotation')
+                  }
+                >
+                  <RotateCcw size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`property-field__icon-btn ${
+                    !caps.isMulti && primary.transform.flipX ? 'property-field__icon-btn--active' : ''
+                  }`}
+                  title="Flip Horizontal"
+                  aria-label="Flip Horizontal"
+                  aria-pressed={!caps.isMulti ? primary.transform.flipX : undefined}
+                  onClick={() =>
+                    commitTransforms(
+                      (o) => ({ ...o.transform, flipX: !o.transform.flipX }),
+                      'Flip Horizontal'
+                    )
+                  }
+                >
+                  <FlipHorizontal2 size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`property-field__icon-btn ${
+                    !caps.isMulti && primary.transform.flipY ? 'property-field__icon-btn--active' : ''
+                  }`}
+                  title="Flip Vertical"
+                  aria-label="Flip Vertical"
+                  aria-pressed={!caps.isMulti ? primary.transform.flipY : undefined}
+                  onClick={() =>
+                    commitTransforms(
+                      (o) => ({ ...o.transform, flipY: !o.transform.flipY }),
+                      'Flip Vertical'
+                    )
+                  }
+                >
+                  <FlipVertical2 size={13} />
+                </button>
+              </div>
+            </div>
+          </div>
+        </PropertySection>
+      )}
+
+      {/* 2. Layout */}
+      {caps.layout && (
+        <PropertySection
+          title="Layout"
+          headerActions={
+            <button
+              ref={layoutMenuAnchorRef}
+              type="button"
+              className="cs-prop-section__add"
+              title="Size presets"
+              aria-label="Size presets"
+              aria-expanded={layoutMenuOpen}
+              onClick={(e) => {
+                e.stopPropagation();
+                setLayoutMenuOpen((v) => !v);
+              }}
+            >
+              <MoreHorizontal size={14} />
+            </button>
+          }
+        >
+          <div className="property-field__group">
+            <span className="property-field__sublabel">Dimensions</span>
+            <div className="property-field__dim-row">
+              <NumericScrubInput
+                label="W"
+                ariaLabel="Width"
+                value={widthPx}
+                min={16}
+                unit="px"
+                onPreview={(w) => updateDimensionAxis('width', w, true)}
+                onChange={(w) => updateDimensionAxis('width', w, false)}
+              />
+              <KeyframeButton
+                state="unavailable"
+                label="Width"
+                tooltip="Width keyframing is not yet supported"
+              />
+              <NumericScrubInput
+                label="H"
+                ariaLabel="Height"
+                value={heightPx}
+                min={16}
+                unit="px"
+                onPreview={(h) => updateDimensionAxis('height', h, true)}
+                onChange={(h) => updateDimensionAxis('height', h, false)}
+              />
+              <KeyframeButton
+                state="unavailable"
+                label="Height"
+                tooltip="Height keyframing is not yet supported"
+              />
+              <RatioLockButton
+                locked={dimLinked}
+                label="Lock aspect ratio"
+                onToggle={() => setDimLinked((v) => !v)}
+              />
+            </div>
+          </div>
+
+          <PropertyPopover
+            open={layoutMenuOpen}
+            anchorEl={layoutMenuAnchorRef.current}
+            title="Size presets"
+            onClose={() => setLayoutMenuOpen(false)}
+            width={180}
+          >
+            <div className="property-field__presets-list">
+              {SIZE_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className="property-field__menu-item"
+                  onClick={() => {
+                    commitTransforms(
+                      (o) => ({
+                        ...o.transform,
+                        size: { width: preset.size, height: preset.size },
+                      }),
+                      `Resize to ${preset.label}`
+                    );
+                    setLayoutMenuOpen(false);
+                  }}
+                >
+                  <span>{preset.label}</span>
+                </button>
+              ))}
+            </div>
+          </PropertyPopover>
+        </PropertySection>
+      )}
+
+      {/* 3. Appearance */}
+      {caps.appearance && (
+        <PropertySection
+          title="Appearance"
+          headerActions={
+            <button
+              type="button"
+              className="cs-prop-section__add"
+              title={
+                initiallyVisible === false ? 'Initially Hidden (click to show)' : 'Initially Visible'
+              }
+              aria-label="Initially Visible"
+              aria-pressed={initiallyVisible === true}
+              onClick={(e) => {
+                e.stopPropagation();
+                const nextVis = initiallyVisible !== true;
+                for (const o of objects) {
+                  dispatch(
+                    { type: 'updateSceneObject', objectId: o.id, patch: { initiallyVisible: nextVis } },
+                    'Toggle visibility'
+                  );
+                }
+              }}
+            >
+              {initiallyVisible === false ? <EyeOff size={14} /> : <Eye size={14} />}
+            </button>
+          }
+        >
+          <div className={caps.cornerRadius ? 'property-field__pair' : 'property-field__group'}>
+            <div className="property-field__group">
+              <span className="property-field__sublabel">Opacity</span>
+              <div className="property-field__rot-row">
+                <NumericScrubInput
+                  label="α"
+                  ariaLabel="Opacity"
+                  value={displayOpacityPct}
+                  min={0}
+                  max={100}
+                  unit="%"
+                  onChange={(pct) => {
+                    const opacity = Math.max(0, Math.min(1, pct / 100));
+                    if (!caps.isMulti) {
+                      commitOpacityValue(doc, sceneId, primary, playheadMs, opacity, dispatch);
+                    } else {
+                      for (const o of objects) {
+                        dispatch({
+                          type: 'updateSceneObject',
+                          objectId: o.id,
+                          patch: { opacity },
+                        });
+                      }
+                    }
+                  }}
+                />
+                <KeyframeButton
+                  state={caps.isMulti ? 'unavailable' : (opacityCtx?.state ?? 'unavailable')}
+                  label="Opacity"
+                  tooltip={
+                    caps.isMulti
+                      ? 'Batch keyframing is not supported'
+                      : opacityCtx?.tooltip
+                  }
+                  onClick={() => {
+                    if (!caps.isMulti) {
+                      toggleOpacityKeyframe(doc, sceneId, primary, playheadMs, dispatch);
+                    }
+                  }}
+                />
+              </div>
+            </div>
+
+            {caps.cornerRadius && (
+              <div className="property-field__group">
+                <span className="property-field__sublabel">Corner radius</span>
+                <div className="property-field__rot-row">
+                  <NumericScrubInput
+                    label="R"
+                    ariaLabel="Corner radius"
+                    value={cornerRadius}
+                    min={0}
+                    unit="px"
+                    onChange={(radius) => {
+                      for (const o of objects) {
+                        if (o.kind === 'shape' && o.geometry.kind === 'rectangle') {
+                          dispatch({
+                            type: 'updateSceneObject',
+                            objectId: o.id,
+                            patch: { geometry: { ...o.geometry, radius } } as Partial<SceneObject>,
+                          });
+                        }
+                      }
+                    }}
+                  />
+                  <KeyframeButton
+                    state="unavailable"
+                    label="Corner radius"
+                    tooltip="Corner radius keyframing is not yet supported"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </PropertySection>
+      )}
+
+      {/* 4. Typography */}
+      {caps.typography && textObj && (
+        <PropertySection title="Typography">
+          {textObj.kind === 'text' ? (
+            <textarea
+              className="property-field__textarea"
+              aria-label="Text content"
+              rows={2}
+              value={textObj.text}
+              onChange={(e) =>
+                dispatch({
+                  type: 'updateSceneObject',
+                  objectId: textObj.id,
+                  patch: { text: e.target.value } as Partial<SceneObject>,
+                })
+              }
+            />
+          ) : (
+            <div className="property-field__binding-pill">
+              <span>Data binding</span>
+              <span>
+                {textObj.binding.kind === 'variable'
+                  ? doc.variables[textObj.binding.variableId]?.name ?? 'Variable'
+                  : textObj.format.kind}
+              </span>
+            </div>
+          )}
+
+          <select
+            className="property-field__select"
+            aria-label="Font family"
+            value={textObj.style.fontFamily}
+            onChange={(e) => updateTextStyle({ fontFamily: e.target.value })}
+          >
+            {!FONT_FAMILIES.includes(textObj.style.fontFamily) && (
+              <option value={textObj.style.fontFamily}>{textObj.style.fontFamily}</option>
+            )}
+            {FONT_FAMILIES.map((ff) => (
+              <option key={ff} value={ff}>
+                {ff}
+              </option>
+            ))}
+          </select>
+
+          <div className="property-field__pair">
+            <select
+              className="property-field__select"
+              aria-label="Font weight"
+              value={textObj.style.fontWeight}
+              onChange={(e) => updateTextStyle({ fontWeight: Number(e.target.value) })}
+            >
+              {FONT_WEIGHTS.map((fw) => (
+                <option key={fw.value} value={fw.value}>
+                  {fw.label}
+                </option>
+              ))}
+            </select>
+            <NumericScrubInput
+              label="Size"
+              ariaLabel="Font size"
+              value={textObj.style.fontSize}
+              min={8}
+              max={240}
+              unit="px"
+              onChange={(fontSize) => updateTextStyle({ fontSize })}
+            />
+          </div>
+
+          <div className="property-field__pair">
+            <NumericScrubInput
+              label="LH"
+              ariaLabel="Line height"
+              value={textObj.style.lineHeight}
+              min={0.6}
+              max={4}
+              step={0.05}
+              onChange={(lineHeight) => updateTextStyle({ lineHeight })}
+            />
+            <NumericScrubInput
+              label="LS"
+              ariaLabel="Letter spacing"
+              value={textObj.style.letterSpacing}
+              min={-10}
+              max={40}
+              step={0.5}
+              unit="px"
+              onChange={(letterSpacing) => updateTextStyle({ letterSpacing })}
+            />
+          </div>
+
+          <div className="property-field__rot-row">
+            <SegmentedControl
+              ariaLabel="Text alignment"
+              value={textObj.style.align}
+              options={[
+                { value: 'left', label: 'Left', icon: <AlignLeft size={13} /> },
+                { value: 'center', label: 'Center', icon: <AlignCenter size={13} /> },
+                { value: 'right', label: 'Right', icon: <AlignRight size={13} /> },
+                { value: 'justify', label: 'Justify', icon: <AlignJustify size={13} /> },
+              ]}
+              onChange={(align) => updateTextStyle({ align })}
+            />
+            <div className="property-field__icon-group">
+              <button
+                type="button"
+                className={`property-field__icon-btn ${
+                  textObj.style.italic ? 'property-field__icon-btn--active' : ''
+                }`}
+                title="Italic"
+                aria-label="Italic"
+                aria-pressed={textObj.style.italic}
+                onClick={() => updateTextStyle({ italic: !textObj.style.italic })}
+              >
+                <Italic size={13} />
+              </button>
+              <button
+                type="button"
+                className={`property-field__icon-btn ${
+                  textObj.style.underline ? 'property-field__icon-btn--active' : ''
+                }`}
+                title="Underline"
+                aria-label="Underline"
+                aria-pressed={textObj.style.underline}
+                onClick={() => updateTextStyle({ underline: !textObj.style.underline })}
+              >
+                <Underline size={13} />
+              </button>
+            </div>
+          </div>
+        </PropertySection>
+      )}
+
+      {/* 5. Fill */}
+      {caps.fill && paintObj && (
+        <PropertySection
+          title="Fill"
+          onAdd={() => {
+            if (paintObj.appearance.fills.length > 0) return;
+            dispatch({
+              type: 'updateSceneObject',
+              objectId: paintObj.id,
+              patch: {
+                appearance: {
+                  ...paintObj.appearance,
+                  fills: [{ id: 'f1', paint: { kind: 'solid', color: '#8B7CF6', opacity: 1 }, enabled: true }],
+                },
+              } as Partial<SceneObject>,
+            });
+          }}
+          addDisabled={paintObj.appearance.fills.length >= 1}
+          addLabel="Add fill"
+          addTitle={
+            paintObj.appearance.fills.length >= 1
+              ? 'Renderer supports a single fill per object'
+              : 'Add fill'
+          }
+        >
+          {!firstFill ? (
+            <div className="property-field__empty">No fill</div>
+          ) : (
+            <>
+              <div className="property-field__paint-row">
+                <div className="property-field__paint-box">
+                  <button
+                    ref={fillAnchorRef}
+                    type="button"
+                    className="property-field__swatch"
+                    aria-label="Edit fill color"
+                    aria-expanded={fillPopoverOpen}
+                    onClick={() => setFillPopoverOpen((v) => !v)}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                      <rect x="0" y="0" width="16" height="16" fill={firstFillColor} />
+                    </svg>
+                  </button>
+                  <input
+                    type="text"
+                    className="property-field__hex"
+                    aria-label="Fill hex"
+                    value={firstFillColor}
+                    onChange={(e) => {
+                      const val = e.target.value.trim().replace(/^#?/, '#').toUpperCase();
+                      if (/^#[0-9A-F]{6}$/.test(val)) {
+                        dispatch({
+                          type: 'updateSceneObject',
+                          objectId: paintObj.id,
+                          patch: {
+                            appearance: {
+                              ...paintObj.appearance,
+                              fills: [
+                                {
+                                  ...firstFill,
+                                  paint: { kind: 'solid', color: val, opacity: firstFill.paint.opacity },
+                                },
+                              ],
+                            },
+                          } as Partial<SceneObject>,
+                        });
+                      }
+                    }}
+                  />
+                  <input
+                    type="number"
+                    className="property-field__opacity-inline tabular-nums"
+                    aria-label="Fill opacity"
+                    min={0}
+                    max={100}
+                    value={firstFillOpacity}
+                    onChange={(e) => {
+                      const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                      dispatch({
+                        type: 'updateSceneObject',
+                        objectId: paintObj.id,
+                        patch: {
+                          appearance: {
+                            ...paintObj.appearance,
+                            fills: [
+                              {
+                                ...firstFill,
+                                paint: { ...firstFill.paint, opacity: pct / 100 },
+                              },
+                            ],
+                          },
+                        } as Partial<SceneObject>,
+                      });
+                    }}
+                  />
+                </div>
+                <KeyframeButton
+                  state="unavailable"
+                  label="Fill color"
+                  tooltip="Fill color keyframing is not yet supported"
+                />
+                <button
+                  type="button"
+                  className="property-field__icon-btn"
+                  aria-label={firstFill.enabled ? 'Hide fill' : 'Show fill'}
+                  title={firstFill.enabled ? 'Hide fill' : 'Show fill'}
+                  onClick={() =>
+                    dispatch({
+                      type: 'updateSceneObject',
+                      objectId: paintObj.id,
+                      patch: {
+                        appearance: {
+                          ...paintObj.appearance,
+                          fills: [{ ...firstFill, enabled: !firstFill.enabled }],
+                        },
+                      } as Partial<SceneObject>,
+                    })
+                  }
+                >
+                  {firstFill.enabled ? <Eye size={13} /> : <EyeOff size={13} />}
+                </button>
+                <button
+                  type="button"
+                  className="property-field__icon-btn"
+                  aria-label="Remove fill"
+                  title="Remove fill"
+                  onClick={() =>
+                    dispatch({
+                      type: 'updateSceneObject',
+                      objectId: paintObj.id,
+                      patch: {
+                        appearance: { ...paintObj.appearance, fills: [] },
+                      } as Partial<SceneObject>,
+                    })
+                  }
+                >
+                  <Minus size={13} />
+                </button>
+              </div>
+
+              <PropertyPopover
+                open={fillPopoverOpen}
+                anchorEl={fillAnchorRef.current}
+                title="Fill color"
+                onClose={() => setFillPopoverOpen(false)}
+              >
+                <ColorPicker
+                  label="Color"
+                  value={firstFillColor}
+                  onChange={(color) =>
+                    dispatch({
+                      type: 'updateSceneObject',
+                      objectId: paintObj.id,
+                      patch: {
+                        appearance: {
+                          ...paintObj.appearance,
+                          fills: [
+                            {
+                              ...firstFill,
+                              paint: { kind: 'solid', color, opacity: firstFill.paint.opacity },
+                            },
+                          ],
+                        },
+                      } as Partial<SceneObject>,
+                    })
+                  }
+                />
+              </PropertyPopover>
+            </>
+          )}
+        </PropertySection>
+      )}
+
+      {/* 6. Stroke */}
+      {caps.stroke && strokeObj && (
+        <PropertySection
+          title="Stroke"
+          onAdd={() => {
+            if (strokeObj.appearance.strokes.length > 0) return;
+            const nextStroke: Stroke = {
+              id: 's1',
+              paint: { kind: 'solid', color: '#1E293B', opacity: 1 },
+              width: 2,
+              cap: 'round',
+              join: 'round',
+              enabled: true,
+            };
+            dispatch({
+              type: 'updateSceneObject',
+              objectId: strokeObj.id,
+              patch: {
+                appearance: { ...strokeObj.appearance, strokes: [nextStroke] },
+              } as Partial<SceneObject>,
+            });
+          }}
+          addDisabled={strokeObj.appearance.strokes.length >= 1}
+          addLabel="Add stroke"
+          addTitle={
+            strokeObj.appearance.strokes.length >= 1
+              ? 'Renderer supports a single stroke per shape'
+              : 'Add stroke'
+          }
+        >
+          {!firstStroke ? (
+            <div className="property-field__empty">No stroke</div>
+          ) : (
+            <>
+              <div className="property-field__paint-row">
+                <div className="property-field__paint-box">
+                  <button
+                    ref={strokeAnchorRef}
+                    type="button"
+                    className="property-field__swatch"
+                    aria-label="Edit stroke color"
+                    aria-expanded={strokePopoverOpen}
+                    onClick={() => setStrokePopoverOpen((v) => !v)}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                      <rect x="0" y="0" width="16" height="16" fill={firstStrokeColor} />
+                    </svg>
+                  </button>
+                  <input
+                    type="text"
+                    className="property-field__hex"
+                    aria-label="Stroke hex"
+                    value={firstStrokeColor}
+                    onChange={(e) => {
+                      const val = e.target.value.trim().replace(/^#?/, '#').toUpperCase();
+                      if (/^#[0-9A-F]{6}$/.test(val)) {
+                        dispatch({
+                          type: 'updateSceneObject',
+                          objectId: strokeObj.id,
+                          patch: {
+                            appearance: {
+                              ...strokeObj.appearance,
+                              strokes: [
+                                {
+                                  ...firstStroke,
+                                  paint: { kind: 'solid', color: val, opacity: firstStroke.paint.opacity },
+                                },
+                              ],
+                            },
+                          } as Partial<SceneObject>,
+                        });
+                      }
+                    }}
+                  />
+                  <input
+                    type="number"
+                    className="property-field__opacity-inline tabular-nums"
+                    aria-label="Stroke opacity"
+                    min={0}
+                    max={100}
+                    value={firstStrokeOpacity}
+                    onChange={(e) => {
+                      const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                      dispatch({
+                        type: 'updateSceneObject',
+                        objectId: strokeObj.id,
+                        patch: {
+                          appearance: {
+                            ...strokeObj.appearance,
+                            strokes: [
+                              {
+                                ...firstStroke,
+                                paint: { ...firstStroke.paint, opacity: pct / 100 },
+                              },
+                            ],
+                          },
+                        } as Partial<SceneObject>,
+                      });
+                    }}
+                  />
+                </div>
+                <KeyframeButton
+                  state="unavailable"
+                  label="Stroke color"
+                  tooltip="Stroke keyframing is not yet supported"
+                />
+                <button
+                  type="button"
+                  className="property-field__icon-btn"
+                  aria-label={firstStroke.enabled !== false ? 'Hide stroke' : 'Show stroke'}
+                  onClick={() =>
+                    dispatch({
+                      type: 'updateSceneObject',
+                      objectId: strokeObj.id,
+                      patch: {
+                        appearance: {
+                          ...strokeObj.appearance,
+                          strokes: [{ ...firstStroke, enabled: firstStroke.enabled === false }],
+                        },
+                      } as Partial<SceneObject>,
+                    })
+                  }
+                >
+                  {firstStroke.enabled !== false ? <Eye size={13} /> : <EyeOff size={13} />}
+                </button>
+                <button
+                  type="button"
+                  className="property-field__icon-btn"
+                  aria-label="Remove stroke"
+                  onClick={() =>
+                    dispatch({
+                      type: 'updateSceneObject',
+                      objectId: strokeObj.id,
+                      patch: {
+                        appearance: { ...strokeObj.appearance, strokes: [] },
+                      } as Partial<SceneObject>,
+                    })
+                  }
+                >
+                  <Minus size={13} />
+                </button>
+              </div>
+
+              <div className="property-field__pair">
+                <NumericScrubInput
+                  label="Weight"
+                  ariaLabel="Stroke weight"
+                  value={firstStroke.width}
+                  min={0}
+                  max={64}
+                  unit="px"
+                  onChange={(width) =>
+                    dispatch({
+                      type: 'updateSceneObject',
+                      objectId: strokeObj.id,
+                      patch: {
+                        appearance: {
+                          ...strokeObj.appearance,
+                          strokes: [{ ...firstStroke, width }],
+                        },
+                      } as Partial<SceneObject>,
+                    })
+                  }
+                />
+                <select
+                  className="property-field__select"
+                  aria-label="Stroke cap"
+                  value={firstStroke.cap}
+                  onChange={(e) =>
+                    dispatch({
+                      type: 'updateSceneObject',
+                      objectId: strokeObj.id,
+                      patch: {
+                        appearance: {
+                          ...strokeObj.appearance,
+                          strokes: [{ ...firstStroke, cap: e.target.value as Stroke['cap'] }],
+                        },
+                      } as Partial<SceneObject>,
+                    })
+                  }
+                >
+                  <option value="butt">Cap: Butt</option>
+                  <option value="round">Cap: Round</option>
+                  <option value="square">Cap: Square</option>
+                </select>
+              </div>
+
+              <PropertyPopover
+                open={strokePopoverOpen}
+                anchorEl={strokeAnchorRef.current}
+                title="Stroke color"
+                onClose={() => setStrokePopoverOpen(false)}
+              >
+                <ColorPicker
+                  label="Stroke"
+                  value={firstStrokeColor}
+                  onChange={(color) =>
+                    dispatch({
+                      type: 'updateSceneObject',
+                      objectId: strokeObj.id,
+                      patch: {
+                        appearance: {
+                          ...strokeObj.appearance,
+                          strokes: [
+                            {
+                              ...firstStroke,
+                              paint: { kind: 'solid', color, opacity: firstStroke.paint.opacity },
+                            },
+                          ],
+                        },
+                      } as Partial<SceneObject>,
+                    })
+                  }
+                />
+              </PropertyPopover>
+            </>
+          )}
+        </PropertySection>
+      )}
+
+      {/* 7. Vector (omitted outside node editing context) */}
+
+      {/* 8. Effects */}
+      {caps.effects && (
+        <PropertySection
+          title="Effects"
+          onAdd={() => {}}
+          addDisabled={true}
+          addLabel="Add effect"
+          addTitle="Visual effects rendering is not yet supported"
+        >
+          {effectsList.length === 0 ? (
+            <div className="property-field__empty">No effects</div>
+          ) : (
+            effectsList.map((eff) => (
+              <div key={eff.id} className="property-field__action-row">
+                <span className="property-field__action-main">{eff.kind}</span>
+              </div>
+            ))
+          )}
+        </PropertySection>
+      )}
+
+      {/* 9. Animations (unified Motion + Appearance + Character actions) */}
+      {caps.animations && (
+        <PropertySection
+          title="Animations"
+          badge={localActions.length || undefined}
+          headerActions={
+            <button
+              ref={animAnchorRef}
+              type="button"
+              className="cs-prop-section__add"
+              title="Add animation"
+              aria-label="Add animation"
+              aria-expanded={animMenuOpen}
+              onClick={(e) => {
+                e.stopPropagation();
+                setAnimMenuOpen((v) => !v);
+              }}
+            >
+              <Plus size={14} />
+            </button>
+          }
+        >
+          {localActions.length === 0 ? (
+            <div className="property-field__empty">No animations assigned</div>
+          ) : (
+            localActions.map((action: Action) => {
+              const [Icon] = actionPresets[
+                action.spec.type as keyof typeof actionPresets
+              ] ?? [MoveRight];
+              const timing = action.schedule.timing;
+              const duration =
+                timing.kind === 'range' ? timing.range.endMs - timing.range.startMs : 0;
+
+              return (
+                <div key={action.id} className="property-field__action-row">
+                  <button
+                    type="button"
+                    className="property-field__action-main"
+                    onClick={() => {
+                      selectAction(action.id);
+                      openObjectTimeline(primary.id);
+                    }}
+                  >
+                    <Icon size={13} />
+                    <span>{action.name}</span>
+                    <small>{(duration / 1000).toFixed(2)}s</small>
+                  </button>
+                  <button
+                    type="button"
+                    className="property-field__icon-btn"
+                    aria-label={action.enabled ? `Disable ${action.name}` : `Enable ${action.name}`}
+                    title={action.enabled ? 'Disable animation' : 'Enable animation'}
+                    onClick={() =>
+                      dispatch({
+                        type: 'replaceAction',
+                        actionId: action.id,
+                        next: { ...action, enabled: !action.enabled },
+                      })
+                    }
+                  >
+                    {action.enabled ? <Eye size={12} /> : <EyeOff size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="property-field__icon-btn"
+                    aria-label={`Remove ${action.name}`}
+                    title="Remove animation"
+                    onClick={() => dispatch({ type: 'deleteAction', actionId: action.id })}
+                  >
+                    <Minus size={12} />
+                  </button>
+                </div>
+              );
+            })
+          )}
+
+          {creatingAnim && charAsset?.kind === 'character' && (
+            <PoseSequenceEditor
+              key={primary.id + (editingAnimation ?? 'new')}
+              asset={charAsset}
+              poses={charPoses}
+              project={doc}
+              animation={editingAnimation ? doc.animations[editingAnimation] : undefined}
+              close={() => {
+                setCreatingAnim(false);
+                setEditingAnimation(null);
+              }}
+            />
+          )}
+
+          <PropertyPopover
+            open={animMenuOpen}
+            anchorEl={animAnchorRef.current}
+            title="Add Animation"
+            onClose={() => setAnimMenuOpen(false)}
+            width={248}
+          >
+            <div className="property-field__menu-group">
+              <span className="property-field__menu-heading">Motion</span>
+              <div className="property-field__menu-grid">
+                {availablePresets('motion', primary).map((type) => {
+                  const [Icon, label] = actionPresets[type];
+                  return (
+                    <button
+                      key={type}
+                      type="button"
+                      className="property-field__menu-item"
+                      onClick={() => {
+                        addObjectAction(doc, primary, 'motion', type);
+                        setAnimMenuOpen(false);
+                      }}
+                    >
+                      <Icon size={13} />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <span className="property-field__menu-heading">Appearance</span>
+              <div className="property-field__menu-grid">
+                {availablePresets('appearance', primary).map((type) => {
+                  const [Icon, label] = actionPresets[type];
+                  return (
+                    <button
+                      key={type}
+                      type="button"
+                      className="property-field__menu-item"
+                      onClick={() => {
+                        addObjectAction(doc, primary, 'appearance', type);
+                        setAnimMenuOpen(false);
+                      }}
+                    >
+                      <Icon size={13} />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {primary.kind === 'character' && charAsset?.kind === 'character' && (
+                <>
+                  <span className="property-field__menu-heading">Character Sequences</span>
+                  <div className="property-field__presets-list">
+                    {charAnims.map((anim) => (
+                      <button
+                        key={anim.id}
+                        type="button"
+                        className="property-field__menu-item"
+                        onClick={() => {
+                          assignAnimation(primary, anim);
+                          setAnimMenuOpen(false);
+                        }}
+                      >
+                        <Plus size={12} />
+                        <span>{anim.name}</span>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="property-field__menu-item"
+                      onClick={() => {
+                        setEditingAnimation(null);
+                        setCreatingAnim(true);
+                        setAnimMenuOpen(false);
+                      }}
+                    >
+                      <Plus size={12} />
+                      <span>Create Pose Sequence…</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </PropertyPopover>
+        </PropertySection>
+      )}
+
+      {/* 10. Pose */}
+      {caps.pose && primary.kind === 'character' && charAsset?.kind === 'character' && (
+        <PropertySection
+          title="Pose"
+          headerActions={
+            <KeyframeButton
+              state={poseCtx?.state ?? 'unavailable'}
+              label="Pose"
+              tooltip={poseCtx?.tooltip}
+              onClick={() => togglePoseKeyframe(doc, sceneId, primary, playheadMs, dispatch)}
+            />
+          }
+        >
+          <div className="property-field__pose-grid" role="group" aria-label="Character poses">
+            {charPoses.map((pose) => {
+              const isSelectedPose =
+                (poseCtx?.evaluatedPoseId ?? primary.poseOverrideId ?? charAsset.defaultPoseId) ===
+                pose.id;
+              return (
+                <button
+                  key={pose.id}
+                  type="button"
+                  className="property-field__pose-card"
+                  aria-pressed={isSelectedPose}
+                  title={pose.name}
+                  onClick={() =>
+                    commitPoseSelection(doc, sceneId, primary, playheadMs, pose.id, dispatch)
+                  }
+                >
+                  <ArtworkThumbnail artwork={doc.artworks[pose.artworkId]} />
+                  <span>{pose.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        </PropertySection>
+      )}
+    </div>
+  );
+};

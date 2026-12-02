@@ -25,6 +25,7 @@ export const timeRangeSchema = z
 export const transformSchema = z.object({
   position: pointSchema,
   size: sizeSchema,
+  scale: pointSchema.optional(),
   rotationDeg: z.number().finite(),
   flipX: z.boolean(),
   flipY: z.boolean(),

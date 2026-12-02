@@ -402,8 +402,8 @@ export const SceneCanvas: React.FC = () => {
     const ox = ev?.offsetX ?? 0;
     const oy = ev?.offsetY ?? 0;
 
-    const sx = (t.flipX ? -1 : 1) * (ev?.squashX ?? 1);
-    const sy = (t.flipY ? -1 : 1) * (ev?.squashY ?? 1);
+    const sx = (t.flipX ? -1 : 1) * (t.scale?.x ?? 1) * (ev?.squashX ?? 1);
+    const sy = (t.flipY ? -1 : 1) * (t.scale?.y ?? 1) * (ev?.squashY ?? 1);
     const transformAttr = `translate(${ox} ${oy}) rotate(${rot} ${cx} ${cy}) translate(${cx} ${cy}) scale(${sx} ${sy}) translate(${-cx} ${-cy})`;
 
     let content = <SceneObjectContent doc={doc} obj={obj} ev={ev} transform={t} />;

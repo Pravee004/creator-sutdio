@@ -108,6 +108,21 @@ export function numericChannelValue(keys: readonly {timeMs:number;value:number|s
   return Number(ordered[ordered.length-1]!.value);
 }
 
+export function discreteChannelValue(
+  keys: readonly { timeMs: number; value: number | string }[],
+  time: number
+): string | undefined {
+  const ordered = keys
+    .filter((k) => typeof k.value === 'string' && k.value.length > 0)
+    .sort((a, b) => a.timeMs - b.timeMs);
+  let active: string | undefined;
+  for (const key of ordered) {
+    if (key.timeMs <= time) active = String(key.value);
+    else break;
+  }
+  return active;
+}
+
 function samplePathPosition(segments: PathSegment[], t: number): { point: Point; angleDeg: number } {
   const pts: Point[] = [];
   for (const seg of segments) {
@@ -332,10 +347,29 @@ function applySingleAction(
           state.appearanceBlend={kind:'image',from,progress:p};state.overrideAssetId=spec.assetId;
         } else if (spec.transition.kind==='instant' || p >= 0.5 || isCompleted){state.appearanceBlend=undefined;state.overrideAssetId = spec.assetId;}
       } else if (spec.type === 'changePose') {
-        const from=state.poseId;
-        if(spec.transition.kind==='fade' && from && from!==spec.poseId && !isCompleted){
-          state.appearanceBlend={kind:'pose',from,progress:p};state.poseId=spec.poseId;
-        } else if (spec.transition.kind==='instant' || p >= 0.5 || isCompleted){state.appearanceBlend=undefined;state.poseId = spec.poseId;}
+        const keys = action.channelTracks.find((ch) => ch.property === 'pose')?.keyframes;
+        if (keys && keys.length > 0) {
+          const timing = action.schedule.timing;
+          const time = (timing.kind === 'range' ? timing.range.startMs : timing.atMs) + elapsedMs;
+          const keyedPoseId = discreteChannelValue(keys, time);
+          if (keyedPoseId) {
+            state.appearanceBlend = undefined;
+            if (doc.poses[keyedPoseId as PoseId]) {
+              state.poseId = keyedPoseId as PoseId;
+            } else {
+              const obj = doc.objects[state.objectId];
+              const charAsset = obj?.kind === 'character' ? doc.assets[obj.assetId] : undefined;
+              if (charAsset?.kind === 'character') {
+                state.poseId = charAsset.defaultPoseId;
+              }
+            }
+          }
+        } else {
+          const from=state.poseId;
+          if(spec.transition.kind==='fade' && from && from!==spec.poseId && !isCompleted){
+            state.appearanceBlend={kind:'pose',from,progress:p};state.poseId=spec.poseId;
+          } else if (spec.transition.kind==='instant' || p >= 0.5 || isCompleted){state.appearanceBlend=undefined;state.poseId = spec.poseId;}
+        }
       } else if (spec.type === 'changeText') {
         state.overrideText =
           spec.transition.kind === 'reveal' ? sliceByGraphemes(spec.text, p) : spec.text;

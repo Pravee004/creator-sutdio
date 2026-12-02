@@ -1,0 +1,26 @@
+.property-field__lock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 26px;
+  block-size: 28px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 1px solid var(--cs-border);
+  border-radius: var(--cs-radius-sm);
+  background: var(--cs-bg-input);
+  color: var(--cs-text-secondary);
+  cursor: pointer;
+  transition: background var(--cs-transition-fast), border-color var(--cs-transition-fast), color var(--cs-transition-fast);
+
+  &:hover {
+    background: var(--cs-bg-hover);
+    color: var(--cs-text);
+  }
+
+  &--active {
+    background: var(--cs-bg-selected);
+    border-color: var(--cs-accent);
+    color: var(--cs-accent-strong);
+  }
+}

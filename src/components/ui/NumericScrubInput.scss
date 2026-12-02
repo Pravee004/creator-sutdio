@@ -17,6 +17,11 @@
     color: var(--cs-text-muted);
   }
 
+  &--disabled {
+    opacity: 0.45;
+    pointer-events: none;
+  }
+
   &__label {
     font-size: var(--cs-text-meta);
     color: var(--cs-text-secondary);

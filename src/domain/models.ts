@@ -47,6 +47,7 @@ export interface TimeRange {
 export interface Transform {
   position: Point;
   size: Size;
+  scale?: Point;
   rotationDeg: number;
   flipX: boolean;
   flipY: boolean;

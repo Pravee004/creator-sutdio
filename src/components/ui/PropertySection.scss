@@ -48,6 +48,13 @@
     font-weight: 500;
   }
 
+  &__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
   &__add {
     display: inline-flex;
     align-items: center;
@@ -59,9 +66,14 @@
     background: transparent;
     color: var(--cs-text-secondary);
 
-    &:hover {
+    &:hover:not(:disabled) {
       background: var(--cs-bg-hover);
       color: var(--cs-text);
+    }
+
+    &:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
     }
   }
 

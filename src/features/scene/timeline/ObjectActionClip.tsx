@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { Action } from '../../../domain/models';
+import type { Action, PoseId } from '../../../domain/models';
 import { useProjectStore } from '../../../application/projectStore';
 import { useEditorStore } from '../../../application/editorStore';
 
@@ -15,6 +15,7 @@ export function ObjectActionClip({
   origin:number;
 }) {
   const dispatch = useProjectStore((s) => s.dispatch);
+  const poses = useProjectStore((s) => s.document?.poses);
   const select = useEditorStore((s) => s.selectAction);
   const selected = useEditorStore((s) => s.selectedActionId === action.id);
   const timing = action.schedule.timing;
@@ -119,6 +120,10 @@ export function ObjectActionClip({
     </button>
     {action.channelTracks.find(c=>c.property==='opacity')?.keyframes.map(key=><button type="button" key={key.id}
       className="cs-timeline-key" aria-label={'Seek opacity key at '+key.timeMs+' ms'} title={key.timeMs+' ms · '+Math.round(Number(key.value)*100)+'%'}
+      style={{left:(key.timeMs + range.start-start)*scale}} onClick={()=>{select(action.id);useEditorStore.getState().setPlayheadMs(origin+key.timeMs);}}>
+      <span/></button>)}
+    {action.channelTracks.find(c=>c.property==='pose')?.keyframes.map(key=><button type="button" key={key.id}
+      className="cs-timeline-key" aria-label={'Seek pose key at '+key.timeMs+' ms'} title={key.timeMs+' ms · '+(poses?.[key.value as PoseId]?.name ?? String(key.value))}
       style={{left:(key.timeMs + range.start-start)*scale}} onClick={()=>{select(action.id);useEditorStore.getState().setPlayheadMs(origin+key.timeMs);}}>
       <span/></button>)}
     </>);

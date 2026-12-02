@@ -1,0 +1,534 @@
+import { createId } from '../../../domain/ids';
+import type {
+  Action,
+  AnimationChannel,
+  Keyframe,
+  Ms,
+  PoseId,
+  ProjectDocument,
+  SceneId,
+  SceneObject,
+} from '../../../domain/models';
+import { evaluateSceneVisualState, numericChannelValue } from '../../../engines/actions';
+import { getObjectClip, getObjectLocalActions } from '../../../engines/timeline';
+import type { KeyframeState } from '../../../components/ui/KeyframeButton';
+import type { EditorCommand } from '../../../application/commands';
+
+export interface OpacityKeyframeContext {
+  state: KeyframeState;
+  tooltip: string;
+  evaluatedOpacity: number;
+  action?: Action;
+  channel?: AnimationChannel;
+  localTimeMs: Ms;
+  inClipBounds: boolean;
+}
+
+const TIME_MATCH_TOLERANCE_MS = 1;
+
+function findOpacityAction(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  objectId: SceneObject['id']
+): Action | undefined {
+  const localActions = getObjectLocalActions(doc, sceneId, objectId);
+  return localActions.find(
+    (a) =>
+      a.category === 'appearance' &&
+      a.spec.type === 'changeOpacity' &&
+      a.schedule.kind !== 'event' &&
+      a.schedule.timing.kind === 'range'
+  );
+}
+
+/**
+ * Resolves the inline keyframe diamond state and evaluated value for an object's opacity
+ * using the existing `changeOpacity` action + `channelTracks` engine.
+ */
+export function getOpacityKeyframeContext(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  obj: SceneObject,
+  playheadMs: Ms
+): OpacityKeyframeContext {
+  const clip = getObjectClip(doc, obj.id);
+  const clipStart = clip?.range.startMs ?? 0;
+  const clipEnd = clip?.range.endMs ?? Number.POSITIVE_INFINITY;
+  const inClipBounds = playheadMs >= clipStart && playheadMs <= clipEnd;
+
+  const evaluated = evaluateSceneVisualState(doc, sceneId, playheadMs)[obj.id];
+  const evaluatedOpacity = evaluated?.opacity ?? obj.opacity;
+
+  const action = findOpacityAction(doc, sceneId, obj.id);
+  const origin =
+    action?.schedule.kind === 'objectTime'
+      ? (getObjectClip(doc, action.schedule.ownerObjectId)?.range.startMs ?? 0)
+      : 0;
+  const localTimeMs = Math.max(0, Math.round(playheadMs - origin));
+
+  if (!inClipBounds) {
+    return {
+      state: 'unavailable',
+      tooltip: 'Move playhead inside object clip range to keyframe opacity',
+      evaluatedOpacity,
+      action,
+      localTimeMs,
+      inClipBounds,
+    };
+  }
+
+  const channel = action?.channelTracks.find((c) => c.property === 'opacity');
+  const keys = channel?.keyframes ?? [];
+  const hasKeyAtPlayhead = keys.some(
+    (k) => Math.abs(k.timeMs - localTimeMs) <= TIME_MATCH_TOLERANCE_MS
+  );
+
+  const state: KeyframeState = hasKeyAtPlayhead
+    ? 'active'
+    : keys.length > 0
+      ? 'track'
+      : 'hollow';
+
+  const tooltip =
+    state === 'active'
+      ? 'Remove opacity keyframe at playhead'
+      : state === 'track'
+        ? 'Add opacity keyframe at playhead'
+        : 'Animate opacity at playhead';
+
+  return {
+    state,
+    tooltip,
+    evaluatedOpacity,
+    action,
+    channel,
+    localTimeMs,
+    inClipBounds,
+  };
+}
+
+/**
+ * Toggles an opacity keyframe at the current playhead using existing `replaceAction` / `addAction` commands.
+ */
+export function toggleOpacityKeyframe(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  obj: SceneObject,
+  playheadMs: Ms,
+  dispatch: (cmd: EditorCommand, label?: string) => void
+): void {
+  const ctx = getOpacityKeyframeContext(doc, sceneId, obj, playheadMs);
+  if (!ctx.inClipBounds) return;
+
+  const clip = getObjectClip(doc, obj.id);
+  const clipStart = clip?.range.startMs ?? 0;
+  const clipDuration = clip ? Math.max(200, clip.range.endMs - clip.range.startMs) : 2000;
+
+  if (!ctx.action) {
+    const actionId = createId<'action'>('actn');
+    const channelId = createId('channel');
+    const keyId = createId<'keyframe'>('key');
+    const localAt = Math.max(0, Math.round(playheadMs - clipStart));
+    const newAction: Action = {
+      id: actionId,
+      sceneId,
+      name: 'Opacity',
+      enabled: true,
+      target: { kind: 'object', objectId: obj.id },
+      schedule: {
+        kind: 'objectTime',
+        ownerObjectId: obj.id,
+        timing: {
+          kind: 'range',
+          range: { startMs: 0, endMs: clipDuration },
+          easing: 'easeInOut',
+        },
+      },
+      channelTracks: [
+        {
+          id: channelId,
+          property: 'opacity',
+          keyframes: [
+            {
+              id: keyId,
+              timeMs: localAt,
+              value: ctx.evaluatedOpacity,
+              easingToNext: 'easeInOut',
+            },
+          ],
+        },
+      ],
+      endBehavior: 'hold',
+      category: 'appearance',
+      spec: {
+        type: 'changeOpacity',
+        opacity: ctx.evaluatedOpacity,
+        transition: { kind: 'fade' },
+      },
+    };
+    dispatch({ type: 'addAction', action: newAction }, 'Add opacity keyframe');
+    return;
+  }
+
+  const action = ctx.action;
+  const existingKeys = ctx.channel?.keyframes ?? [];
+  const matchIdx = existingKeys.findIndex(
+    (k) => Math.abs(k.timeMs - ctx.localTimeMs) <= TIME_MATCH_TOLERANCE_MS
+  );
+
+  let nextKeys: Keyframe<number | string>[];
+  if (matchIdx >= 0) {
+    nextKeys = existingKeys.filter((_, idx) => idx !== matchIdx);
+  } else {
+    const val = numericChannelValue(existingKeys, ctx.localTimeMs) ?? ctx.evaluatedOpacity;
+    nextKeys = [
+      ...existingKeys,
+      {
+        id: createId<'keyframe'>('key'),
+        timeMs: ctx.localTimeMs,
+        value: val,
+        easingToNext:
+          action.schedule.timing.kind === 'range' ? action.schedule.timing.easing : 'easeInOut',
+      },
+    ].sort((a, b) => a.timeMs - b.timeMs);
+  }
+
+  const nextChannel: AnimationChannel = {
+    id: ctx.channel?.id ?? createId('channel'),
+    property: 'opacity',
+    keyframes: nextKeys,
+  };
+  const otherChannels = action.channelTracks.filter((c) => c !== ctx.channel);
+  dispatch(
+    {
+      type: 'replaceAction',
+      actionId: action.id,
+      next: {
+        ...action,
+        channelTracks: nextKeys.length > 0 ? [...otherChannels, nextChannel] : otherChannels,
+      },
+    },
+    matchIdx >= 0 ? 'Remove opacity keyframe' : 'Add opacity keyframe'
+  );
+}
+
+/**
+ * Updates the opacity keyframe at the current playhead if one exists; otherwise updates base object opacity.
+ */
+export function commitOpacityValue(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  obj: SceneObject,
+  playheadMs: Ms,
+  opacity01: number,
+  dispatch: (cmd: EditorCommand, label?: string) => void
+): void {
+  const clamped = Math.max(0, Math.min(1, opacity01));
+  const ctx = getOpacityKeyframeContext(doc, sceneId, obj, playheadMs);
+
+  if (ctx.state === 'active' && ctx.action && ctx.channel) {
+    const nextKeys = ctx.channel.keyframes.map((k) =>
+      Math.abs(k.timeMs - ctx.localTimeMs) <= TIME_MATCH_TOLERANCE_MS
+        ? { ...k, value: clamped }
+        : k
+    );
+    const nextChannel: AnimationChannel = { ...ctx.channel, keyframes: nextKeys };
+    dispatch(
+      {
+        type: 'replaceAction',
+        actionId: ctx.action.id,
+        next: {
+          ...ctx.action,
+          channelTracks: ctx.action.channelTracks.map((c) => (c === ctx.channel ? nextChannel : c)),
+        },
+      },
+      'Update opacity keyframe'
+    );
+    return;
+  }
+
+  dispatch(
+    { type: 'updateSceneObject', objectId: obj.id, patch: { opacity: clamped } },
+    'Change opacity'
+  );
+}
+
+export interface PoseKeyframeContext {
+  state: KeyframeState;
+  tooltip: string;
+  evaluatedPoseId?: PoseId;
+  action?: Action;
+  channel?: AnimationChannel;
+  localTimeMs: Ms;
+  inClipBounds: boolean;
+}
+
+function findPoseAction(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  objectId: SceneObject['id']
+): Action | undefined {
+  const localActions = getObjectLocalActions(doc, sceneId, objectId);
+  return localActions.find(
+    (a) =>
+      a.category === 'appearance' &&
+      a.spec.type === 'changePose' &&
+      a.schedule.kind !== 'event' &&
+      a.schedule.timing.kind === 'range'
+  );
+}
+
+function resolveSafePoseId(
+  doc: ProjectDocument,
+  obj: Extract<SceneObject, { kind: 'character' }>,
+  candidate?: PoseId
+): PoseId | undefined {
+  const charAsset = doc.assets[obj.assetId];
+  const fallback =
+    obj.poseOverrideId && doc.poses[obj.poseOverrideId]
+      ? obj.poseOverrideId
+      : charAsset?.kind === 'character'
+        ? charAsset.defaultPoseId
+        : undefined;
+  if (candidate && doc.poses[candidate]) return candidate;
+  return fallback;
+}
+
+/**
+ * Resolves the inline keyframe diamond state and evaluated pose for a character object.
+ */
+export function getPoseKeyframeContext(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  obj: SceneObject,
+  playheadMs: Ms
+): PoseKeyframeContext {
+  if (obj.kind !== 'character') {
+    return {
+      state: 'unavailable',
+      tooltip: 'Pose keyframes are only supported on characters',
+      localTimeMs: 0,
+      inClipBounds: false,
+    };
+  }
+
+  const clip = getObjectClip(doc, obj.id);
+  const clipStart = clip?.range.startMs ?? 0;
+  const clipEnd = clip?.range.endMs ?? Number.POSITIVE_INFINITY;
+  const inClipBounds = playheadMs >= clipStart && playheadMs <= clipEnd;
+
+  const evaluated = evaluateSceneVisualState(doc, sceneId, playheadMs)[obj.id];
+  const evaluatedPoseId = resolveSafePoseId(doc, obj, evaluated?.poseId);
+
+  const action = findPoseAction(doc, sceneId, obj.id);
+  const origin =
+    action?.schedule.kind === 'objectTime'
+      ? (getObjectClip(doc, action.schedule.ownerObjectId)?.range.startMs ?? 0)
+      : 0;
+  const localTimeMs = Math.max(0, Math.round(playheadMs - origin));
+
+  if (!inClipBounds) {
+    return {
+      state: 'unavailable',
+      tooltip: 'Move playhead inside character clip range to keyframe pose',
+      evaluatedPoseId,
+      action,
+      localTimeMs,
+      inClipBounds,
+    };
+  }
+
+  const channel = action?.channelTracks.find((c) => c.property === 'pose');
+  const keys = channel?.keyframes ?? [];
+  const hasKeyAtPlayhead = keys.some(
+    (k) => Math.abs(k.timeMs - localTimeMs) <= TIME_MATCH_TOLERANCE_MS
+  );
+
+  const state: KeyframeState = hasKeyAtPlayhead
+    ? 'active'
+    : keys.length > 0
+      ? 'track'
+      : 'hollow';
+
+  const tooltip =
+    state === 'active'
+      ? 'Remove pose keyframe at playhead'
+      : state === 'track'
+        ? 'Add pose keyframe at playhead'
+        : 'Animate pose at playhead';
+
+  return {
+    state,
+    tooltip,
+    evaluatedPoseId,
+    action,
+    channel,
+    localTimeMs,
+    inClipBounds,
+  };
+}
+
+/**
+ * Toggles a discrete Hold/Step pose keyframe at the current playhead.
+ */
+export function togglePoseKeyframe(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  obj: SceneObject,
+  playheadMs: Ms,
+  dispatch: (cmd: EditorCommand, label?: string) => void
+): void {
+  if (obj.kind !== 'character') return;
+  const ctx = getPoseKeyframeContext(doc, sceneId, obj, playheadMs);
+  if (!ctx.inClipBounds || !ctx.evaluatedPoseId) return;
+
+  const clip = getObjectClip(doc, obj.id);
+  const clipStart = clip?.range.startMs ?? 0;
+  const clipDuration = clip ? Math.max(200, clip.range.endMs - clip.range.startMs) : 5000;
+  const localAt = Math.max(0, Math.round(playheadMs - clipStart));
+
+  if (!ctx.action) {
+    const actionId = createId<'action'>('actn');
+    const channelId = createId('channel');
+    const keyId = createId<'keyframe'>('key');
+    const newAction: Action = {
+      id: actionId,
+      sceneId,
+      name: 'Pose',
+      enabled: true,
+      target: { kind: 'object', objectId: obj.id },
+      schedule: {
+        kind: 'objectTime',
+        ownerObjectId: obj.id,
+        timing: {
+          kind: 'range',
+          range: { startMs: 0, endMs: Math.max(clipDuration, localAt + 100) },
+          easing: 'hold',
+        },
+      },
+      channelTracks: [
+        {
+          id: channelId,
+          property: 'pose',
+          keyframes: [
+            {
+              id: keyId,
+              timeMs: localAt,
+              value: ctx.evaluatedPoseId,
+              easingToNext: 'hold',
+            },
+          ],
+        },
+      ],
+      endBehavior: 'hold',
+      category: 'appearance',
+      spec: {
+        type: 'changePose',
+        poseId: ctx.evaluatedPoseId,
+        transition: { kind: 'instant' },
+      },
+    };
+    dispatch({ type: 'addAction', action: newAction }, 'Add pose keyframe');
+    return;
+  }
+
+  const action = ctx.action;
+  const existingKeys = ctx.channel?.keyframes ?? [];
+  const matchIdx = existingKeys.findIndex(
+    (k) => Math.abs(k.timeMs - ctx.localTimeMs) <= TIME_MATCH_TOLERANCE_MS
+  );
+
+  let nextKeys: Keyframe<number | string>[];
+  if (matchIdx >= 0) {
+    nextKeys = existingKeys.filter((_, idx) => idx !== matchIdx);
+  } else {
+    nextKeys = [
+      ...existingKeys,
+      {
+        id: createId<'keyframe'>('key'),
+        timeMs: ctx.localTimeMs,
+        value: ctx.evaluatedPoseId,
+        easingToNext: 'hold' as const,
+      },
+    ].sort((a, b) => a.timeMs - b.timeMs);
+  }
+
+  const nextChannel: AnimationChannel = {
+    id: ctx.channel?.id ?? createId('channel'),
+    property: 'pose',
+    keyframes: nextKeys,
+  };
+  const otherChannels = action.channelTracks.filter((c) => c !== ctx.channel);
+  const nextSchedule =
+    action.schedule.timing.kind === 'range' && ctx.localTimeMs > action.schedule.timing.range.endMs
+      ? {
+          ...action.schedule,
+          timing: {
+            ...action.schedule.timing,
+            range: {
+              startMs: action.schedule.timing.range.startMs,
+              endMs: ctx.localTimeMs + 100,
+            },
+          },
+        }
+      : action.schedule;
+
+  dispatch(
+    {
+      type: 'replaceAction',
+      actionId: action.id,
+      next: {
+        ...action,
+        schedule: nextSchedule,
+        channelTracks: nextKeys.length > 0 ? [...otherChannels, nextChannel] : otherChannels,
+      },
+    },
+    matchIdx >= 0 ? 'Remove pose keyframe' : 'Add pose keyframe'
+  );
+}
+
+/**
+ * Updates the pose keyframe at the current playhead if one exists;
+ * otherwise updates the character's authored base pose (`poseOverrideId`).
+ */
+export function commitPoseSelection(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  obj: SceneObject,
+  playheadMs: Ms,
+  poseId: PoseId,
+  dispatch: (cmd: EditorCommand, label?: string) => void
+): void {
+  if (obj.kind !== 'character') return;
+  const ctx = getPoseKeyframeContext(doc, sceneId, obj, playheadMs);
+
+  if (ctx.state === 'active' && ctx.action && ctx.channel) {
+    const nextKeys = ctx.channel.keyframes.map((k) =>
+      Math.abs(k.timeMs - ctx.localTimeMs) <= TIME_MATCH_TOLERANCE_MS
+        ? { ...k, value: poseId }
+        : k
+    );
+    const nextChannel: AnimationChannel = { ...ctx.channel, keyframes: nextKeys };
+    dispatch(
+      {
+        type: 'replaceAction',
+        actionId: ctx.action.id,
+        next: {
+          ...ctx.action,
+          channelTracks: ctx.action.channelTracks.map((c) => (c === ctx.channel ? nextChannel : c)),
+        },
+      },
+      'Update pose keyframe'
+    );
+    return;
+  }
+
+  dispatch(
+    {
+      type: 'updateSceneObject',
+      objectId: obj.id,
+      patch: { poseOverrideId: poseId } as Partial<SceneObject>,
+    },
+    'Change pose'
+  );
+}

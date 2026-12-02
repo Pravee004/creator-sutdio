@@ -89,16 +89,18 @@ function ObjectLayer({doc,obj,ev,transform,session}:ObjectLayerProps) {
       );
     }
   } else if (obj.kind === 'shape') {
+    const firstFill = obj.appearance.fills[0];
     const fill =
       ev?.overrideColor ??
-      (obj.appearance.fills[0]?.paint.kind === 'solid'
-        ? obj.appearance.fills[0].paint.color
-        : '#8B7CF6');
+      (firstFill && firstFill.enabled && firstFill.paint.kind === 'solid'
+        ? firstFill.paint.color
+        : 'none');
+    const firstStroke = obj.appearance.strokes[0];
     const stroke =
-      obj.appearance.strokes[0]?.paint.kind === 'solid'
-        ? obj.appearance.strokes[0].paint.color
+      firstStroke && firstStroke.enabled !== false && firstStroke.paint.kind === 'solid'
+        ? firstStroke.paint.color
         : 'none';
-    const sw = obj.appearance.strokes[0]?.width ?? 0;
+    const sw = firstStroke && firstStroke.enabled !== false ? firstStroke.width : 0;
     if (obj.geometry.kind === 'ellipse') {
       content = (
         <ellipse
@@ -178,6 +180,9 @@ function ObjectLayer({doc,obj,ev,transform,session}:ObjectLayerProps) {
         fontFamily={obj.style.fontFamily}
         fontSize={obj.style.fontSize}
         fontWeight={obj.style.fontWeight}
+        fontStyle={obj.style.italic ? 'italic' : 'normal'}
+        textDecoration={obj.style.underline ? 'underline' : undefined}
+        letterSpacing={obj.style.letterSpacing || undefined}
         fill={fill}
       >
         {textStr.split('\n').map((line,index,lines)=><tspan key={index} x={obj.style.align==='left'?x:obj.style.align==='right'?x+width:cx}
@@ -220,6 +225,9 @@ function ObjectLayer({doc,obj,ev,transform,session}:ObjectLayerProps) {
         fontFamily={obj.style.fontFamily}
         fontSize={obj.style.fontSize}
         fontWeight={obj.style.fontWeight}
+        fontStyle={obj.style.italic ? 'italic' : 'normal'}
+        textDecoration={obj.style.underline ? 'underline' : undefined}
+        letterSpacing={obj.style.letterSpacing || undefined}
         fill={fill}
       >
         {displayVal}

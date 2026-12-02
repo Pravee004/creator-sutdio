@@ -97,8 +97,8 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
     const cx = x + width / 2;
     const cy = y + height / 2;
     const rot = t.rotationDeg + ev.offsetRotationDeg;
-    const sx = (t.flipX ? -1 : 1) * ev.squashX;
-    const sy = (t.flipY ? -1 : 1) * ev.squashY;
+    const sx = (t.flipX ? -1 : 1) * (t.scale?.x ?? 1) * ev.squashX;
+    const sy = (t.flipY ? -1 : 1) * (t.scale?.y ?? 1) * ev.squashY;
 
     const transformAttr = `translate(${ev.offsetX} ${ev.offsetY}) rotate(${rot} ${cx} ${cy}) translate(${cx} ${cy}) scale(${sx} ${sy}) translate(${-cx} ${-cy})`;
 

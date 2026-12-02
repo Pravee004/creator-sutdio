@@ -7,6 +7,9 @@ export interface PropertySectionProps {
   defaultOpen?: boolean;
   onAdd?: () => void;
   addLabel?: string;
+  addDisabled?: boolean;
+  addTitle?: string;
+  headerActions?: React.ReactNode;
   badge?: string | number;
   invalid?: boolean;
   children: React.ReactNode;
@@ -17,6 +20,9 @@ export const PropertySection: React.FC<PropertySectionProps> = ({
   defaultOpen = true,
   onAdd,
   addLabel = 'Add',
+  addDisabled = false,
+  addTitle,
+  headerActions,
   badge,
   invalid = false,
   children,
@@ -36,21 +42,25 @@ export const PropertySection: React.FC<PropertySectionProps> = ({
           <span className="cs-prop-section__title">{title}</span>
           {badge !== undefined && <span className="cs-prop-section__badge tabular-nums">{badge}</span>}
         </button>
-        {onAdd && (
-          <button
-            type="button"
-            className="cs-prop-section__add"
-            onClick={(e) => {
-              e.stopPropagation();
-              setOpen(true);
-              onAdd();
-            }}
-            title={addLabel}
-            aria-label={addLabel}
-          >
-            <Plus size={14} />
-          </button>
-        )}
+        <div className="cs-prop-section__actions">
+          {headerActions}
+          {onAdd && (
+            <button
+              type="button"
+              className="cs-prop-section__add"
+              disabled={addDisabled}
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(true);
+                onAdd();
+              }}
+              title={addTitle ?? addLabel}
+              aria-label={addLabel}
+            >
+              <Plus size={14} />
+            </button>
+          )}
+        </div>
       </div>
       {open && <div className="cs-prop-section__body">{children}</div>}
     </section>

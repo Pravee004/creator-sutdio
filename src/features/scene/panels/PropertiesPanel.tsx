@@ -1,15 +1,12 @@
 import { OpacityKeyframes } from './OpacityKeyframes';
 import { ImageThumbnail } from '../../../components/render/ImageThumbnail';
-import { assignAnimation } from '../../../application/assignAnimation';
 import { AppearancePresets } from './AppearancePresets';
-import { addObjectAction } from '../../../application/addObjectAction';
-import { PoseSequenceEditor } from './PoseSequenceEditor';
 import { ArtworkThumbnail } from '../../../components/render/ArtworkRenderer';
 import { ActionAudition } from './ActionAudition';
-import { ActionShelf } from './ActionShelf';
 import { ClipTiming } from './ClipTiming';
 import { AudioProperties } from './AudioProperties';
 import { ActivitySetup } from './ActivitySetup';
+import { ObjectInspector } from './ObjectInspector';
 import React, { useState } from 'react';
 import {
   ChevronLeft,
@@ -17,15 +14,12 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Play,
-  Plus,
-  RotateCcw,
   Trash2,
 } from 'lucide-react';
 import { createId } from '../../../domain/ids';
 import type {
   Action,
   Activity,
-  CharacterAnimation,
   Easing,
   SceneId,
   SceneObject,
@@ -40,7 +34,6 @@ import { ColorPicker } from '../../../components/ui/ColorPicker';
 import { Toggle } from '../../../components/ui/Toggle';
 import { VisualPresetPicker } from '../../../components/ui/VisualPresetPicker';
 import { createRuleForActivityState, getRulesForActivity } from '../../../engines/events';
-import { getObjectClip, getObjectLocalActions } from '../../../engines/timeline';
 import './Panels.scss';
 
 export interface PropertiesPanelProps {
@@ -52,14 +45,6 @@ const EASING_PRESETS: { value: Easing; label: string }[] = [
   { value: 'easeIn', label: 'Ease In' },
   { value: 'easeOut', label: 'Ease Out' },
   { value: 'easeInOut', label: 'Ease InOut' },
-];
-
-const SIZE_PRESETS: { label: string; size: number }[] = [
-  { label: 'XS', size: 96 },
-  { label: 'S', size: 160 },
-  { label: 'M', size: 240 },
-  { label: 'L', size: 360 },
-  { label: 'XL', size: 520 },
 ];
 
 export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview }) => {
@@ -76,8 +61,6 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
   const startCanvasPick = useEditorStore((s) => s.startCanvasPick);
 
   const [addActionKind, setAddActionKind] = useState<'none' | 'motion' | 'appearance' | 'feedback'>('none');
-  const [creatingAnim, setCreatingAnim] = useState(false);
-  const [editingAnimation,setEditingAnimation] = useState<CharacterAnimation['id'] | null>(null);
 
   if (!doc || !activeSceneId || !doc.scenes[activeSceneId]) return null;
   const scene = doc.scenes[activeSceneId]!;
@@ -679,288 +662,11 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
 
   // 3. Object Inspector (when SceneObject(s) selected)
   if (selectedObjectIds.length > 0) {
-    const primary = doc.objects[selectedObjectIds[0]!];
-    if (!primary) return null;
-
-    const canvasW = doc.settings.canvas.width;
-    const canvasH = doc.settings.canvas.height;
-    const xPct = Math.round((primary.transform.position.x / canvasW) * 1000) / 10;
-    const yPct = Math.round((primary.transform.position.y / canvasH) * 1000) / 10;
-
-    const localActions = getObjectLocalActions(doc, activeSceneId, primary.id);
-    const motionActions = localActions.filter((a) => a.category === 'motion');
-    const appearanceActions = localActions.filter((a) => a.category === 'appearance' || a.category === 'character');
-    const clip = getObjectClip(doc, primary.id);
-
-    const charAsset = primary.kind === 'character' ? doc.assets[primary.assetId] : undefined;
-    const charPoses =
-      charAsset?.kind === 'character'
-        ? charAsset.poseIds.map((pid) => doc.poses[pid]).filter((p): p is NonNullable<typeof p> => Boolean(p))
-        : [];
-    const charAnims =
-      charAsset?.kind === 'character'
-        ? charAsset.animationIds.map((aid) => doc.animations[aid]).filter((a): a is NonNullable<typeof a> => Boolean(a))
-        : [];
-
-    return (
-      <div className="cs-panel-content">
-        <div className="cs-panel-content__header">
-          <input key={primary.id + primary.name} className="cs-inspector-title" aria-label="Object name" defaultValue={primary.name} maxLength={120}
-            onBlur={e=>{const name=e.target.value.trim();if(name && name!==primary.name)dispatch({type:'updateSceneObject',objectId:primary.id,patch:{name}});else e.target.value=primary.name;}}
-            onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing)e.currentTarget.blur();if(e.key==='Escape'){e.currentTarget.value=primary.name;e.currentTarget.blur();}}}/>
-          <span className="cs-list-item__meta">{primary.kind}</span>
-        </div>
-
-        {(['motion','appearance'] as const).map(category => {
-          const actions = category === 'motion' ? motionActions : appearanceActions;
-          return <PropertySection key={category} title={category === 'motion' ? 'Motion' : 'Appearance actions'}
-            badge={actions.length} addLabel={'Add ' + category + ' action'}
-            onAdd={() => setAddActionKind(addActionKind === category ? 'none' : category)}>
-            <ActionShelf object={primary} category={category} actions={actions} adding={addActionKind === category}
-              onAdd={type => {addObjectAction(doc,primary,category,type);setAddActionKind('none');}} onSelect={id=>{selectAction(id);useEditorStore.getState().openObjectTimeline(primary.id);}}/>
-          </PropertySection>;
-        })}
-        {primary.kind === 'character' && charAsset?.kind === 'character' && (
-          <PropertySection
-            title="Poses & Animations"
-            onAdd={() => {setEditingAnimation(null);setCreatingAnim(v=>!v);}}
-            addLabel="Create Pose Animation"
-          >
-            <div className="cs-pose-sequence__frames">
-              {charPoses.map((p) => {
-                const isSelectedPose = (primary.poseOverrideId ?? charAsset.defaultPoseId) === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="cs-pose-sequence__frame" aria-pressed={isSelectedPose}
-                    onClick={() =>
-                      dispatch({
-                        type: 'updateSceneObject',
-                        objectId: primary.id,
-                        patch: { poseOverrideId: p.id } as Partial<SceneObject>,
-                      })
-                    }
-                  >
-                    <ArtworkThumbnail artwork={doc.artworks[p.artworkId]}/><span>{p.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {creatingAnim && <PoseSequenceEditor key={primary.id + (editingAnimation??'new')} asset={charAsset} poses={charPoses}
-              project={doc} animation={editingAnimation?doc.animations[editingAnimation]:undefined} close={()=>{setCreatingAnim(false);setEditingAnimation(null);}}/>}
-
-            {charAnims.map((anim) => (
-              <div key={anim.id} className="cs-list-item">
-                <button type="button" className="cs-btn cs-btn--sm" title={anim.origin==='custom'?'Edit sequence':'Use sequence as a new copy'}
-                  onClick={()=>{setEditingAnimation(anim.id);setCreatingAnim(true);}}>{anim.name}</button>
-                <button
-                  type="button"
-                  className="cs-btn cs-btn--sm"
-                  aria-label={'Assign '+anim.name+' animation'}
-                  onClick={()=>assignAnimation(primary,anim)}
-                >
-                  <Plus size={12} /> Assign
-                </button>
-              </div>
-            ))}
-          </PropertySection>
-        )}
-        {clip && <ClipTiming clip={clip}/>}
-        <PropertySection title="Position & Size">
-          <div className="cs-prop-row__grid-2">
-            <NumericScrubInput
-              label="X"
-              value={xPct}
-              unit="%"
-              onChange={(pct) =>
-                dispatch({
-                  type: 'transformObjects',
-                  objectIds: [primary.id],
-                  transforms: [{ ...primary.transform, position: { ...primary.transform.position, x: Math.round((pct / 100) * canvasW) } }],
-                })
-              }
-            />
-            <NumericScrubInput
-              label="Y"
-              value={yPct}
-              unit="%"
-              onChange={(pct) =>
-                dispatch({
-                  type: 'transformObjects',
-                  objectIds: [primary.id],
-                  transforms: [{ ...primary.transform, position: { ...primary.transform.position, y: Math.round((pct / 100) * canvasH) } }],
-                })
-              }
-            />
-            <NumericScrubInput
-              label="W"
-              value={primary.transform.size.width}
-              min={16}
-              unit="px"
-              onChange={(width) =>
-                dispatch({
-                  type: 'transformObjects',
-                  objectIds: [primary.id],
-                  transforms: [{ ...primary.transform, size: { ...primary.transform.size, width } }],
-                })
-              }
-            />
-            <NumericScrubInput
-              label="H"
-              value={primary.transform.size.height}
-              min={16}
-              unit="px"
-              onChange={(height) =>
-                dispatch({
-                  type: 'transformObjects',
-                  objectIds: [primary.id],
-                  transforms: [{ ...primary.transform, size: { ...primary.transform.size, height } }],
-                })
-              }
-            />
-          </div>
-          <div className="cs-panel-content__pills">
-            {SIZE_PRESETS.map((p) => (
-              <button
-                key={p.label}
-                type="button"
-                className="cs-panel-content__pill"
-                onClick={() =>
-                  dispatch({
-                    type: 'transformObjects',
-                    objectIds: [primary.id],
-                    transforms: [{ ...primary.transform, size: { width: p.size, height: p.size } }],
-                  })
-                }
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-        </PropertySection>
-
-        <PropertySection title="Transform">
-          <div className="cs-prop-row">
-            <NumericScrubInput
-              label="Rot"
-              value={primary.transform.rotationDeg}
-              unit="°"
-              onChange={(rotationDeg) =>
-                dispatch({
-                  type: 'transformObjects',
-                  objectIds: [primary.id],
-                  transforms: [{ ...primary.transform, rotationDeg }],
-                })
-              }
-            />
-            <button
-              type="button"
-              className="cs-tool-btn"
-              title="Reset rotation"
-              onClick={() =>
-                dispatch({
-                  type: 'transformObjects',
-                  objectIds: [primary.id],
-                  transforms: [{ ...primary.transform, rotationDeg: 0 }],
-                })
-              }
-            >
-              <RotateCcw size={13} />
-            </button>
-            <button
-              type="button"
-              className={`cs-tool-btn ${primary.transform.flipX ? 'cs-tool-btn--active' : ''}`}
-              title="Flip Horizontal"
-              onClick={() =>
-                dispatch({
-                  type: 'transformObjects',
-                  objectIds: [primary.id],
-                  transforms: [{ ...primary.transform, flipX: !primary.transform.flipX }],
-                })
-              }
-            >
-              <FlipHorizontal2 size={13} />
-            </button>
-            <button
-              type="button"
-              className={`cs-tool-btn ${primary.transform.flipY ? 'cs-tool-btn--active' : ''}`}
-              title="Flip Vertical"
-              onClick={() =>
-                dispatch({
-                  type: 'transformObjects',
-                  objectIds: [primary.id],
-                  transforms: [{ ...primary.transform, flipY: !primary.transform.flipY }],
-                })
-              }
-            >
-              <FlipVertical2 size={13} />
-            </button>
-          </div>
-        </PropertySection>
-
-        <PropertySection title="Appearance">
-          <SliderValue
-            label="Opacity"
-            value={Math.round(primary.opacity * 100)}
-            min={0}
-            max={100}
-            unit="%"
-            onChange={(pct) =>
-              dispatch({ type: 'updateSceneObject', objectId: primary.id, patch: { opacity: pct / 100 } })
-            }
-          />
-          <Toggle
-            label="Initially Visible"
-            checked={primary.initiallyVisible}
-            onChange={(initiallyVisible) =>
-              dispatch({ type: 'updateSceneObject', objectId: primary.id, patch: { initiallyVisible } })
-            }
-          />
-        </PropertySection>
-
-        {(primary.kind === 'shape' || primary.kind === 'text') && (
-          <PropertySection title="Fill & Content">
-            {primary.kind === 'text' && (
-              <textarea
-                className="cs-panel-content__search-input"
-                aria-label="Text content"
-                rows={2}
-                value={primary.text}
-                onChange={(e) =>
-                  dispatch({ type: 'updateSceneObject', objectId: primary.id, patch: { text: e.target.value } as Partial<SceneObject> })
-                }
-              />
-            )}
-            <ColorPicker
-              label="Fill"
-              value={
-                primary.appearance.fills[0]?.paint.kind === 'solid'
-                  ? primary.appearance.fills[0].paint.color
-                  : '#8B7CF6'
-              }
-              onChange={(color) =>
-                dispatch({
-                  type: 'updateSceneObject',
-                  objectId: primary.id,
-                  patch: {
-                    appearance: {
-                      ...primary.appearance,
-                      fills: [{ id: 'f1', paint: { kind: 'solid', color, opacity: 1 }, enabled: true }],
-                    },
-                  } as Partial<SceneObject>,
-                })
-              }
-            />
-          </PropertySection>
-        )}
-
-
-
-
-      </div>
-    );
+    const selectedObjects = selectedObjectIds
+      .map((id) => doc.objects[id])
+      .filter((o): o is SceneObject => Boolean(o));
+    if (selectedObjects.length === 0) return null;
+    return <ObjectInspector doc={doc} sceneId={activeSceneId} objects={selectedObjects} />;
   }
 
   // 4. Scene Properties (default when nothing is selected)
