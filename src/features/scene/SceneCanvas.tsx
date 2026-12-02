@@ -43,6 +43,7 @@ export const SceneCanvas: React.FC = () => {
   const playheadMs = useEditorStore((s) => s.playheadMs);
   const viewport = useEditorStore((s) => s.viewport);
   const transientTransforms = useEditorStore((s) => s.transientTransforms);
+  const hoverPreview = useEditorStore((s) => s.hoverPreview);
   const preferences = useEditorStore((s) => s.preferences);
   const canvasPickRequest = useEditorStore((s) => s.canvasPickRequest);
 
@@ -390,7 +391,7 @@ export const SceneCanvas: React.FC = () => {
 
   const renderSceneObject = (obj: SceneObject) => {
     if (obj.editorHidden) return null;
-    const ev = evaluated[obj.id];
+    const ev = (hoverPreview?.objectId === obj.id ? hoverPreview.evaluated : undefined) ?? evaluated[obj.id];
     if (ev && !ev.visible) return null;
 
     const t = transientTransforms[obj.id] ?? ev?.transform ?? obj.transform;

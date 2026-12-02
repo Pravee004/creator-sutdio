@@ -107,7 +107,7 @@ export function ActionShelf({
       )}
       {actions.map((action) => {
         const [Icon] = actionPresets[
-          action.spec.type as keyof typeof actionPresets
+          ('type' in action.spec ? action.spec.type : '') as keyof typeof actionPresets
         ] ?? [MoveRight];
         const timing = action.schedule.timing;
         const duration =

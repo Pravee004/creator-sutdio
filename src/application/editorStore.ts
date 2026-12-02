@@ -9,6 +9,7 @@ import type {
   Transform,
   WorkspacePreferences,
 } from '../domain/models';
+import type { EvaluatedObjectState } from '../engines/actions';
 import { DEFAULT_PREFERENCES, LocalStoragePreferencesRepository } from '../adapters/storage/indexedDbRepo';
 
 export type ScenePanelKey =
@@ -50,6 +51,7 @@ export interface EditorSessionState {
   playheadMs: Ms;
   viewport: { x: number; y: number; zoom: number };
   transientTransforms: Partial<Record<ObjectId, Transform>>;
+  hoverPreview: { objectId: ObjectId; evaluated: EvaluatedObjectState } | null;
   preferences: WorkspacePreferences;
   canvasPickRequest: {
     label: string;
@@ -76,6 +78,7 @@ export interface EditorSessionState {
   setViewport: (viewport: Partial<{ x: number; y: number; zoom: number }>) => void;
   setTransientTransform: (objectId: ObjectId, transform: Transform | null) => void;
   clearTransientTransforms: () => void;
+  setHoverPreview: (preview: { objectId: ObjectId; evaluated: EvaluatedObjectState } | null) => void;
   updatePreferences: (patch: Partial<WorkspacePreferences>) => void;
   startCanvasPick: (req: EditorSessionState['canvasPickRequest']) => void;
   cancelCanvasPick: () => void;
@@ -101,10 +104,11 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
   playheadMs: 0,
   viewport: { x: 0, y: 0, zoom: 0.45 },
   transientTransforms: {},
+  hoverPreview: null,
   preferences: typeof window !== 'undefined' ? prefsRepo.load() : { ...DEFAULT_PREFERENCES },
   canvasPickRequest: null,
 
-  setMode: (mode) => set({ mode }),
+  setMode: (mode) => set({ mode, hoverPreview: null }),
 
   setActiveScene: (sceneId) =>
     set({
@@ -113,6 +117,7 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
       selectedActivityId: null,
       selectedClipId: null,
       selectedActionId: null,
+      hoverPreview: null,
       timeline: { kind: 'scene' },
       playheadMs: 0,
     }),
@@ -126,6 +131,7 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
       selectedObjectIds: next,
       selectedActivityId: next.length > 0 ? null : get().selectedActivityId,
       selectedActionId: null,
+      hoverPreview: null,
       leftPanel: next.length > 0 ? 'properties' : get().leftPanel,
       leftPanelCollapsed: next.length > 0 ? false : get().leftPanelCollapsed,
     });
@@ -163,6 +169,7 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
     }),
 
   clearTransientTransforms: () => set({ transientTransforms: {} }),
+  setHoverPreview: (hoverPreview) => set({ hoverPreview }),
 
   updatePreferences: (patch) =>
     set((s) => {

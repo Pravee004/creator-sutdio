@@ -159,36 +159,97 @@ function ObjectLayer({doc,obj,ev,transform,session}:ObjectLayerProps) {
         ? obj.appearance.fills[0].paint.color
         : '#1E293B');
     const textStr = ev?.overrideText ?? obj.text;
-    content = (
-      <text
-        x={
-          obj.style.align === 'left'
-            ? x
-            : obj.style.align === 'right'
-              ? x + width
-              : cx
-        }
-        y={cy}
-        textAnchor={
-          obj.style.align === 'left'
-            ? 'start'
-            : obj.style.align === 'right'
-              ? 'end'
-              : 'middle'
-        }
-        dominantBaseline="central"
-        fontFamily={obj.style.fontFamily}
-        fontSize={obj.style.fontSize}
-        fontWeight={obj.style.fontWeight}
-        fontStyle={obj.style.italic ? 'italic' : 'normal'}
-        textDecoration={obj.style.underline ? 'underline' : undefined}
-        letterSpacing={obj.style.letterSpacing || undefined}
-        fill={fill}
-      >
-        {textStr.split('\n').map((line,index,lines)=><tspan key={index} x={obj.style.align==='left'?x:obj.style.align==='right'?x+width:cx}
-          dy={index?obj.style.fontSize*obj.style.lineHeight:-(lines.length-1)*obj.style.fontSize*obj.style.lineHeight/2}>{line||'\u00a0'}</tspan>)}
-      </text>
-    );
+    const anchorX =
+      obj.style.align === 'left'
+        ? x
+        : obj.style.align === 'right'
+          ? x + width
+          : cx;
+    const textAnchor =
+      obj.style.align === 'left'
+        ? 'start'
+        : obj.style.align === 'right'
+          ? 'end'
+          : 'middle';
+
+    if (ev?.textUnits && ev.textUnits.length > 0 && !ev.overrideText) {
+      const lines = textStr.split('\n');
+      const lineStep = obj.style.fontSize * obj.style.lineHeight;
+      const startY = cy - ((lines.length - 1) * lineStep) / 2;
+      const approxCharW = obj.style.fontSize * 0.56 + obj.style.letterSpacing;
+
+      const unitsByLine = new Map<number, typeof ev.textUnits>();
+      for (const u of ev.textUnits) {
+        const arr = unitsByLine.get(u.lineIndex) ?? [];
+        arr.push(u);
+        unitsByLine.set(u.lineIndex, arr);
+      }
+
+      content = (
+        <g aria-label={textStr}>
+          {lines.map((line, lineIdx) => {
+            const lineUnits = unitsByLine.get(lineIdx) ?? [];
+            const totalW = line.length * approxCharW;
+            let cursorX =
+              obj.style.align === 'left'
+                ? x
+                : obj.style.align === 'right'
+                  ? x + width - totalW
+                  : cx - totalW / 2;
+            const lineY = startY + lineIdx * lineStep;
+
+            return (
+              <g key={lineIdx}>
+                {lineUnits.map((unit, uIdx) => {
+                  const unitW = unit.text.length * approxCharW;
+                  const ux = cursorX + unitW / 2;
+                  cursorX += unitW;
+                  return (
+                    <text
+                      key={uIdx}
+                      x={ux}
+                      y={lineY}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fontFamily={obj.style.fontFamily}
+                      fontSize={obj.style.fontSize}
+                      fontWeight={obj.style.fontWeight}
+                      fontStyle={obj.style.italic ? 'italic' : 'normal'}
+                      textDecoration={obj.style.underline ? 'underline' : undefined}
+                      letterSpacing={obj.style.letterSpacing || undefined}
+                      fill={fill}
+                      opacity={unit.opacity}
+                      transform={`translate(${unit.offsetX} ${unit.offsetY}) rotate(${unit.rotationDeg} ${ux} ${lineY}) translate(${ux} ${lineY}) scale(${unit.scale}) translate(${-ux} ${-lineY})`}
+                    >
+                      {unit.text}
+                    </text>
+                  );
+                })}
+              </g>
+            );
+          })}
+        </g>
+      );
+    } else {
+      content = (
+        <text
+          x={anchorX}
+          y={cy}
+          textAnchor={textAnchor}
+          dominantBaseline="central"
+          fontFamily={obj.style.fontFamily}
+          fontSize={obj.style.fontSize}
+          fontWeight={obj.style.fontWeight}
+          fontStyle={obj.style.italic ? 'italic' : 'normal'}
+          textDecoration={obj.style.underline ? 'underline' : undefined}
+          letterSpacing={obj.style.letterSpacing || undefined}
+          fill={fill}
+        >
+          {textStr.split('\n').map((line,index,lines)=><tspan key={index} x={anchorX}
+            dy={index?obj.style.fontSize*obj.style.lineHeight:-(lines.length-1)*obj.style.fontSize*obj.style.lineHeight/2}>{line||'\u00a0'}</tspan>)}
+        </text>
+      );
+    }
   } else if (obj.kind === 'dataDisplay') {
     const fill =
       obj.appearance.fills[0]?.paint.kind === 'solid'

@@ -471,6 +471,90 @@ export type AppearanceSpec =
 
 export type CharacterSpec = { type: 'playAnimation'; animationId: AnimationId };
 
+export type StylePresetCategory =
+  | 'basic'
+  | 'enter'
+  | 'cycle'
+  | 'exit'
+  | 'text-enter'
+  | 'text-exit';
+
+export type BasicAnimationChannel = 'position' | 'scale' | 'rotation' | 'size' | 'opacity';
+export type BasicAnimationMode = 'in' | 'out' | 'custom';
+export type SlideDirection = 'left' | 'right' | 'top' | 'bottom';
+export type RotateDirection = 'cw' | 'ccw';
+export type CustomAxis = 'x' | 'y' | 'both';
+export type TextAnimateBy = 'character' | 'word' | 'line';
+export type TextOrder = 'forward' | 'reverse' | 'random';
+
+export type StyleAnimationSpec =
+  | {
+      kind: 'basic';
+      channel: 'position';
+      mode: BasicAnimationMode;
+      direction: SlideDirection;
+      distance: number;
+      axis: CustomAxis;
+      startX: number;
+      startY: number;
+      endX: number;
+      endY: number;
+    }
+  | {
+      kind: 'basic';
+      channel: 'scale';
+      mode: BasicAnimationMode;
+      amountPct: number;
+      axis: CustomAxis;
+      linked: boolean;
+      startX: number;
+      startY: number;
+      endX: number;
+      endY: number;
+    }
+  | {
+      kind: 'basic';
+      channel: 'rotation';
+      mode: BasicAnimationMode;
+      direction: RotateDirection;
+      amountDeg: number;
+      startDeg: number;
+      endDeg: number;
+    }
+  | {
+      kind: 'basic';
+      channel: 'size';
+      mode: BasicAnimationMode;
+      amountPx: number;
+      axis: CustomAxis;
+      linked: boolean;
+      startW: number;
+      startH: number;
+      endW: number;
+      endH: number;
+    }
+  | {
+      kind: 'basic';
+      channel: 'opacity';
+      mode: BasicAnimationMode;
+      amountPct: number;
+      startPct: number;
+      endPct: number;
+    }
+  | {
+      kind: 'preset';
+      presetId: string;
+      presetVersion: number;
+      category: Exclude<StylePresetCategory, 'basic'>;
+      distance?: number;
+      amount?: number;
+      repeatCount?: number;
+      animateBy?: TextAnimateBy;
+      order?: TextOrder;
+      stagger?: number;
+      seed: number;
+    };
+
 export type AudioActionSpec =
   | { type: 'playSound' | 'playVoice'; assetId: AssetId; gain: number; channel: string; loop: boolean }
   | { type: 'stopSound' | 'mute' | 'unmute'; channel: string }
@@ -503,6 +587,7 @@ export type Action = ActionBase &
     | { category: 'motion'; spec: MotionSpec }
     | { category: 'appearance'; spec: AppearanceSpec }
     | { category: 'character'; spec: CharacterSpec }
+    | { category: 'style'; spec: StyleAnimationSpec }
     | { category: 'audio'; spec: AudioActionSpec }
     | { category: 'activity'; spec: ActivityActionSpec }
     | { category: 'navigation'; spec: NavigationSpec }

@@ -12,6 +12,7 @@ import type {
   Transform,
 } from '../domain/models';
 import { getObjectClip } from './timeline';
+import { evaluateStyleAnimation, type EvaluatedTextUnit } from './styleEvaluator';
 
 export const POSE_RATE_PER_SEC: Record<'slow' | 'normal' | 'fast', number> = {
   slow: 4,
@@ -56,6 +57,7 @@ export interface EvaluatedObjectState {
   overrideText?: string;
   appearanceBlend?: {kind:'image';from:AssetId;progress:number}|{kind:'pose';from:PoseId;progress:number};
   highlight?: EvaluatedHighlight;
+  textUnits?: EvaluatedTextUnit[];
 }
 
 export interface ActiveEventActionInstance {
@@ -397,6 +399,24 @@ function applySingleAction(
       break;
     }
 
+    case 'style': {
+      const obj = doc.objects[state.objectId];
+      const textContent = obj?.kind === 'text' ? obj.text : undefined;
+      const fontSize = obj?.kind === 'text' ? obj.style.fontSize : 24;
+      evaluateStyleAnimation(
+        state,
+        baseTransform,
+        obj?.opacity ?? 1,
+        action.spec,
+        rawProgress,
+        easing,
+        solveCubicBezierEasing,
+        textContent,
+        fontSize
+      );
+      break;
+    }
+
     default:
       break;
   }
@@ -465,11 +485,20 @@ export function evaluateSceneVisualState(
       }
     } else {
       const { startMs, endMs } = action.schedule.timing.range;
+      const isEntranceHold =
+        action.category === 'style' &&
+        ((action.spec.kind === 'basic' && action.spec.mode === 'in') ||
+          (action.spec.kind === 'preset' &&
+            (action.spec.category === 'enter' || action.spec.category === 'text-enter')));
+
       if (localTimeMs >= startMs) {
         const elapsed = Math.min(localTimeMs - startMs, endMs - startMs);
         const duration = Math.max(1, endMs - startMs);
         const isCompleted = localTimeMs >= endMs;
         applySingleAction(state, obj.transform, action, elapsed, duration, isCompleted, doc, ++priority);
+      } else if (isEntranceHold) {
+        const duration = Math.max(1, endMs - startMs);
+        applySingleAction(state, obj.transform, action, 0, duration, false, doc, ++priority);
       }
     }
   }

@@ -128,7 +128,7 @@ describe('ObjectInspector & PropertiesPanel redesign', () => {
     expect(opacityDiamond.getAttribute('aria-pressed')).toBe('true');
 
     const actionsAfterAdd = Object.values(useProjectStore.getState().document!.actions).filter(
-      (a) => a?.target.kind === 'object' && a.target.objectId === ruby.id && a.spec.type === 'changeOpacity'
+      (a) => a?.target.kind === 'object' && a.target.objectId === ruby.id && 'type' in a.spec && a.spec.type === 'changeOpacity'
     );
     expect(actionsAfterAdd.length).toBeGreaterThan(0);
     const channel = actionsAfterAdd[0]!.channelTracks.find((c) => c.property === 'opacity');
@@ -243,5 +243,39 @@ describe('ObjectInspector & PropertiesPanel redesign', () => {
     expect(evaluateSceneVisualState(afterUndoDoc, sceneId, 7000)[ruby.id]?.poseId).toBe(
       idlePose.id
     );
+  });
+
+  it('opens searchable Figma-style Animation picker, hides text groups on non-text, and commits editable style actions', () => {
+    const doc = useProjectStore.getState().document!;
+    const objs = getSceneObjects(doc);
+    const ruby = objs.find((o) => o.kind === 'character')!;
+    useEditorStore.getState().selectObjects([ruby.id]);
+
+    render(<PropertiesPanel />);
+
+    const addAnimBtn = screen.getByRole('button', { name: 'Add animation' });
+    fireEvent.click(addAnimBtn);
+
+    expect(screen.getByRole('dialog', { name: 'Add animation' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Basic' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Enter' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Cycle' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Exit' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Text enter' })).toBeNull();
+
+    // Filter to Burst and click to commit
+    const searchInput = screen.getByLabelText('Filter animations');
+    fireEvent.change(searchInput, { target: { value: 'Burst' } });
+    fireEvent.click(screen.getByRole('button', { name: /Burst/i }));
+
+    // Style action committed and floating editor opened without duration/delay inputs
+    const committed = Object.values(useProjectStore.getState().document!.actions).filter(
+      (a) => a?.target.kind === 'object' && a.target.objectId === ruby.id && a.category === 'style'
+    );
+    expect(committed).toHaveLength(1);
+    expect(committed[0]!.name).toBe('Burst');
+    expect(screen.getByRole('dialog', { name: 'Burst' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Duration')).toBeNull();
+    expect(screen.queryByLabelText('Delay')).toBeNull();
   });
 });

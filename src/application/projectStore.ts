@@ -881,7 +881,7 @@ function executeCommandMutation(
               charAsset.animationIds.push(id);
               for (const action of Object.values(draft.actions)) {
                 if (action?.target.kind === 'object' && action.target.objectId === sceneObjectId &&
-                    (action.spec.type === 'playAnimation' || action.spec.type === 'move') && action.spec.animationId === originalId) {
+                    'type' in action.spec && (action.spec.type === 'playAnimation' || action.spec.type === 'move') && action.spec.animationId === originalId) {
                   action.spec.animationId = id;
                 }
               }

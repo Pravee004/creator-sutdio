@@ -18,8 +18,10 @@ import {
   RotateCcw,
   Underline,
 } from 'lucide-react';
+import { createId } from '../../../domain/ids';
 import type {
   Action,
+  ActionId,
   CharacterAnimation,
   ProjectDocument,
   SceneId,
@@ -29,9 +31,9 @@ import type {
 } from '../../../domain/models';
 import { useProjectStore } from '../../../application/projectStore';
 import { useEditorStore } from '../../../application/editorStore';
-import { addObjectAction } from '../../../application/addObjectAction';
 import { assignAnimation } from '../../../application/assignAnimation';
-import { getObjectLocalActions } from '../../../engines/timeline';
+import { createDefaultStyleSpec, type PresetDefinition } from '../../../engines/animationRegistry';
+import { getObjectClip, getObjectLocalActions } from '../../../engines/timeline';
 import { PropertySection } from '../../../components/ui/PropertySection';
 import { NumericScrubInput } from '../../../components/ui/NumericScrubInput';
 import { KeyframeButton } from '../../../components/ui/KeyframeButton';
@@ -40,7 +42,9 @@ import { PropertyPopover } from '../../../components/ui/PropertyPopover';
 import { ColorPicker } from '../../../components/ui/ColorPicker';
 import { SegmentedControl } from '../../../components/ui/SegmentedControl';
 import { ArtworkThumbnail } from '../../../components/render/ArtworkRenderer';
-import { actionPresets, availablePresets } from './ActionShelf';
+import { actionPresets } from './ActionShelf';
+import { AnimationPickerPopover } from './AnimationPickerPopover';
+import { StyleEditorPopover } from './StyleEditorPopover';
 import { PoseSequenceEditor } from './PoseSequenceEditor';
 import { resolveObjectCapabilities } from './objectCapabilities';
 import {
@@ -131,6 +135,9 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
 
   const [animMenuOpen, setAnimMenuOpen] = useState(false);
   const animAnchorRef = useRef<HTMLButtonElement>(null);
+  const [editingStyleActionId, setEditingStyleActionId] = useState<ActionId | null>(null);
+  const [styleAnchorEl, setStyleAnchorEl] = useState<HTMLElement | null>(null);
+  const [animError, setAnimError] = useState<string | null>(null);
 
   const [creatingAnim, setCreatingAnim] = useState(false);
   const [editingAnimation, setEditingAnimation] = useState<CharacterAnimation['id'] | null>(null);
@@ -1285,12 +1292,27 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
             </button>
           }
         >
+          {animError && <div className="property-field__empty">{animError}</div>}
           {localActions.length === 0 ? (
-            <div className="property-field__empty">No animations assigned</div>
+            <div className="property-field__empty">No animations</div>
           ) : (
             localActions.map((action: Action) => {
+              const iconKey =
+                action.category === 'style'
+                  ? action.spec.kind === 'basic'
+                    ? action.spec.channel === 'position'
+                      ? 'move'
+                      : action.spec.channel === 'rotation'
+                        ? 'rotate'
+                        : action.spec.channel === 'opacity'
+                          ? 'changeOpacity'
+                          : 'scale'
+                    : 'highlight'
+                  : 'type' in action.spec
+                    ? action.spec.type
+                    : 'move';
               const [Icon] = actionPresets[
-                action.spec.type as keyof typeof actionPresets
+                iconKey as keyof typeof actionPresets
               ] ?? [MoveRight];
               const timing = action.schedule.timing;
               const duration =
@@ -1301,9 +1323,15 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                   <button
                     type="button"
                     className="property-field__action-main"
-                    onClick={() => {
-                      selectAction(action.id);
-                      openObjectTimeline(primary.id);
+                    onClick={(e) => {
+                      if (action.category === 'style') {
+                        setStyleAnchorEl(e.currentTarget);
+                        setEditingStyleActionId((cur) => (cur === action.id ? null : action.id));
+                        openObjectTimeline(primary.id);
+                      } else {
+                        selectAction(action.id);
+                        openObjectTimeline(primary.id);
+                      }
                     }}
                   >
                     <Icon size={13} />
@@ -1330,7 +1358,10 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                     className="property-field__icon-btn"
                     aria-label={`Remove ${action.name}`}
                     title="Remove animation"
-                    onClick={() => dispatch({ type: 'deleteAction', actionId: action.id })}
+                    onClick={() => {
+                      if (editingStyleActionId === action.id) setEditingStyleActionId(null);
+                      dispatch({ type: 'deleteAction', actionId: action.id });
+                    }}
                   >
                     <Minus size={12} />
                   </button>
@@ -1353,91 +1384,77 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
             />
           )}
 
-          <PropertyPopover
+          <AnimationPickerPopover
             open={animMenuOpen}
             anchorEl={animAnchorRef.current}
-            title="Add Animation"
+            doc={doc}
+            sceneId={sceneId}
+            object={primary}
+            charAnims={charAnims}
             onClose={() => setAnimMenuOpen(false)}
-            width={248}
-          >
-            <div className="property-field__menu-group">
-              <span className="property-field__menu-heading">Motion</span>
-              <div className="property-field__menu-grid">
-                {availablePresets('motion', primary).map((type) => {
-                  const [Icon, label] = actionPresets[type];
-                  return (
-                    <button
-                      key={type}
-                      type="button"
-                      className="property-field__menu-item"
-                      onClick={() => {
-                        addObjectAction(doc, primary, 'motion', type);
-                        setAnimMenuOpen(false);
-                      }}
-                    >
-                      <Icon size={13} />
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+            onSelectPreset={(preset: PresetDefinition) => {
+              const clip = getObjectClip(doc, primary.id);
+              const clipStart = clip?.range.startMs ?? 0;
+              const clipLen = clip ? clip.range.endMs - clip.range.startMs : 5000;
+              if (clipLen < 50) {
+                setAnimError('Clip is too short to add an animation.');
+                setAnimMenuOpen(false);
+                return;
+              }
+              const localPlayhead = Math.max(0, Math.min(clipLen - 50, playheadMs - clipStart));
+              const endMs = Math.min(clipLen, localPlayhead + preset.defaultDurationMs);
+              const actionId = createId<'action'>('actn');
+              const newAction: Extract<Action, { category: 'style' }> = {
+                id: actionId,
+                sceneId,
+                name: preset.label,
+                enabled: true,
+                target: { kind: 'object', objectId: primary.id },
+                schedule: {
+                  kind: 'objectTime',
+                  ownerObjectId: primary.id,
+                  timing: {
+                    kind: 'range',
+                    range: { startMs: localPlayhead, endMs },
+                    easing: preset.defaultEasing,
+                  },
+                },
+                channelTracks: [],
+                endBehavior:
+                  preset.category === 'exit' || preset.category === 'text-exit' ? 'hold' : 'restore',
+                category: 'style',
+                spec: createDefaultStyleSpec(preset, primary),
+              };
+              setAnimError(null);
+              dispatch({ type: 'addAction', action: newAction }, `Add ${preset.label}`);
+              setAnimMenuOpen(false);
+              setStyleAnchorEl(animAnchorRef.current);
+              setEditingStyleActionId(actionId);
+              openObjectTimeline(primary.id);
+            }}
+            onAssignCharacterAnim={(anim) => {
+              assignAnimation(primary, anim);
+              setAnimMenuOpen(false);
+            }}
+            onCreatePoseSequence={() => {
+              setEditingAnimation(null);
+              setCreatingAnim(true);
+              setAnimMenuOpen(false);
+            }}
+          />
 
-              <span className="property-field__menu-heading">Appearance</span>
-              <div className="property-field__menu-grid">
-                {availablePresets('appearance', primary).map((type) => {
-                  const [Icon, label] = actionPresets[type];
-                  return (
-                    <button
-                      key={type}
-                      type="button"
-                      className="property-field__menu-item"
-                      onClick={() => {
-                        addObjectAction(doc, primary, 'appearance', type);
-                        setAnimMenuOpen(false);
-                      }}
-                    >
-                      <Icon size={13} />
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {primary.kind === 'character' && charAsset?.kind === 'character' && (
-                <>
-                  <span className="property-field__menu-heading">Character Sequences</span>
-                  <div className="property-field__presets-list">
-                    {charAnims.map((anim) => (
-                      <button
-                        key={anim.id}
-                        type="button"
-                        className="property-field__menu-item"
-                        onClick={() => {
-                          assignAnimation(primary, anim);
-                          setAnimMenuOpen(false);
-                        }}
-                      >
-                        <Plus size={12} />
-                        <span>{anim.name}</span>
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      className="property-field__menu-item"
-                      onClick={() => {
-                        setEditingAnimation(null);
-                        setCreatingAnim(true);
-                        setAnimMenuOpen(false);
-                      }}
-                    >
-                      <Plus size={12} />
-                      <span>Create Pose Sequence…</span>
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          </PropertyPopover>
+          {editingStyleActionId &&
+            doc.actions[editingStyleActionId]?.category === 'style' && (
+              <StyleEditorPopover
+                open={true}
+                anchorEl={styleAnchorEl ?? animAnchorRef.current}
+                action={doc.actions[editingStyleActionId] as Extract<Action, { category: 'style' }>}
+                onClose={() => setEditingStyleActionId(null)}
+                onUpdate={(next) =>
+                  dispatch({ type: 'replaceAction', actionId: next.id, next }, `Edit ${next.name}`)
+                }
+              />
+            )}
         </PropertySection>
       )}
 
