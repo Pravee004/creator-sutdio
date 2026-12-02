@@ -41,6 +41,7 @@ import {
   createDefaultEffect,
   getObjectEffects,
 } from '../../../engines/effectRegistry';
+import { evaluateSceneVisualState } from '../../../engines/actions';
 import { getObjectClip, getObjectLocalActions } from '../../../engines/timeline';
 import { PropertySection } from '../../../components/ui/PropertySection';
 import { NumericScrubInput } from '../../../components/ui/NumericScrubInput';
@@ -60,6 +61,11 @@ import {
   getEffectInstanceKeyframeContext,
   toggleEffectInstanceKeyframe,
 } from './effectKeyframeAdapter';
+import {
+  commitPropertyValue,
+  getPropertyKeyframeContext,
+  togglePropertyKeyframe,
+} from './propertyKeyframeAdapter';
 import { PoseSequenceEditor } from './PoseSequenceEditor';
 import { resolveObjectCapabilities } from './objectCapabilities';
 import {
@@ -131,6 +137,7 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
 }) => {
   const dispatch = useProjectStore((s) => s.dispatch);
   const playheadMs = useEditorStore((s) => s.playheadMs);
+  const autoKeyframe = useEditorStore((s) => s.autoKeyframe);
   const selectAction = useEditorStore((s) => s.selectAction);
   const openObjectTimeline = useEditorStore((s) => s.openObjectTimeline);
   const setTransientTransform = useEditorStore((s) => s.setTransientTransform);
@@ -192,16 +199,34 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
     }
   };
 
+  const evaluatedSingle = !caps.isMulti
+    ? evaluateSceneVisualState(doc, sceneId, playheadMs)[primary.id]
+    : undefined;
+
   // --- Transform values ---
-  const xPct = commonNumber(objects, (o) => roundTo((o.transform.position.x / canvasW) * 100));
-  const yPct = commonNumber(objects, (o) => roundTo((o.transform.position.y / canvasH) * 100));
-  const scaleXPct = commonNumber(objects, (o) => roundTo((o.transform.scale?.x ?? 1) * 100));
-  const scaleYPct = commonNumber(objects, (o) => roundTo((o.transform.scale?.y ?? 1) * 100));
-  const rotationDeg = commonNumber(objects, (o) => roundTo(o.transform.rotationDeg));
+  const xPct = !caps.isMulti && evaluatedSingle
+    ? roundTo((evaluatedSingle.transform.position.x / canvasW) * 100)
+    : commonNumber(objects, (o) => roundTo((o.transform.position.x / canvasW) * 100));
+  const yPct = !caps.isMulti && evaluatedSingle
+    ? roundTo((evaluatedSingle.transform.position.y / canvasH) * 100)
+    : commonNumber(objects, (o) => roundTo((o.transform.position.y / canvasH) * 100));
+  const scaleXPct = !caps.isMulti && evaluatedSingle
+    ? roundTo((evaluatedSingle.transform.scale?.x ?? 1) * 100)
+    : commonNumber(objects, (o) => roundTo((o.transform.scale?.x ?? 1) * 100));
+  const scaleYPct = !caps.isMulti && evaluatedSingle
+    ? roundTo((evaluatedSingle.transform.scale?.y ?? 1) * 100)
+    : commonNumber(objects, (o) => roundTo((o.transform.scale?.y ?? 1) * 100));
+  const rotationDeg = !caps.isMulti && evaluatedSingle
+    ? roundTo(evaluatedSingle.transform.rotationDeg)
+    : commonNumber(objects, (o) => roundTo(o.transform.rotationDeg));
 
   // --- Layout values ---
-  const widthPx = commonNumber(objects, (o) => roundTo(o.transform.size.width));
-  const heightPx = commonNumber(objects, (o) => roundTo(o.transform.size.height));
+  const widthPx = !caps.isMulti && evaluatedSingle
+    ? roundTo(evaluatedSingle.transform.size.width)
+    : commonNumber(objects, (o) => roundTo(o.transform.size.width));
+  const heightPx = !caps.isMulti && evaluatedSingle
+    ? roundTo(evaluatedSingle.transform.size.height)
+    : commonNumber(objects, (o) => roundTo(o.transform.size.height));
 
   // --- Appearance values ---
   const initiallyVisible = commonBoolean(objects, (o) => o.initiallyVisible);
@@ -213,10 +238,40 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
     : commonNumber(objects, (o) => Math.round(o.opacity * 100));
 
   const cornerRadius = caps.cornerRadius
-    ? commonNumber(objects, (o) =>
-        o.kind === 'shape' && o.geometry.kind === 'rectangle' ? o.geometry.radius : 0
-      )
+    ? !caps.isMulti && evaluatedSingle?.overrideCornerRadius !== undefined
+      ? roundTo(evaluatedSingle.overrideCornerRadius)
+      : commonNumber(objects, (o) =>
+          o.kind === 'shape' && o.geometry.kind === 'rectangle' ? o.geometry.radius : 0
+        )
     : 0;
+
+  const posKf = !caps.isMulti
+    ? getPropertyKeyframeContext(doc, sceneId, primary, 'position', playheadMs)
+    : undefined;
+  const scaleKf = !caps.isMulti
+    ? getPropertyKeyframeContext(doc, sceneId, primary, 'scale', playheadMs)
+    : undefined;
+  const rotKf = !caps.isMulti
+    ? getPropertyKeyframeContext(doc, sceneId, primary, 'rotation', playheadMs)
+    : undefined;
+  const widthKf = !caps.isMulti
+    ? getPropertyKeyframeContext(doc, sceneId, primary, 'width', playheadMs)
+    : undefined;
+  const heightKf = !caps.isMulti
+    ? getPropertyKeyframeContext(doc, sceneId, primary, 'height', playheadMs)
+    : undefined;
+  const cornerKf =
+    !caps.isMulti && caps.cornerRadius
+      ? getPropertyKeyframeContext(doc, sceneId, primary, 'cornerRadius', playheadMs)
+      : undefined;
+  const fillKf =
+    !caps.isMulti && caps.fill
+      ? getPropertyKeyframeContext(doc, sceneId, primary, 'fill', playheadMs)
+      : undefined;
+  const strokeKf =
+    !caps.isMulti && caps.stroke
+      ? getPropertyKeyframeContext(doc, sceneId, primary, 'stroke', playheadMs)
+      : undefined;
 
   // --- Character & Animations ---
   const localActions = !caps.isMulti
@@ -282,30 +337,47 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
 
   const updateScaleAxis = (axis: 'x' | 'y', pct: number, previewOnly: boolean) => {
     const nextRatio = Math.max(0.01, pct / 100);
-    const updater = (o: SceneObject) => {
-      const curX = o.transform.scale?.x ?? 1;
-      const curY = o.transform.scale?.y ?? 1;
+    const computeScale = (o: SceneObject, curBase?: { x: number; y: number }) => {
+      const curX = curBase?.x ?? o.transform.scale?.x ?? 1;
+      const curY = curBase?.y ?? o.transform.scale?.y ?? 1;
       if (scaleLinked) {
         const prev = axis === 'x' ? curX : curY;
         const factor = prev > 0 ? nextRatio / prev : 1;
         return {
-          ...o.transform,
-          scale: {
-            x: axis === 'x' ? nextRatio : roundTo(Math.max(0.01, curX * factor), 3),
-            y: axis === 'y' ? nextRatio : roundTo(Math.max(0.01, curY * factor), 3),
-          },
+          x: axis === 'x' ? nextRatio : roundTo(Math.max(0.01, curX * factor), 3),
+          y: axis === 'y' ? nextRatio : roundTo(Math.max(0.01, curY * factor), 3),
         };
       }
       return {
-        ...o.transform,
-        scale: {
-          x: axis === 'x' ? nextRatio : curX,
-          y: axis === 'y' ? nextRatio : curY,
-        },
+        x: axis === 'x' ? nextRatio : curX,
+        y: axis === 'y' ? nextRatio : curY,
       };
     };
-    if (previewOnly) previewTransforms(updater);
-    else commitTransforms(updater, 'Scale objects');
+
+    if (previewOnly) {
+      previewTransforms((o) => ({ ...o.transform, scale: computeScale(o) }));
+      return;
+    }
+
+    if (!caps.isMulti) {
+      const preScale = evaluatedSingle?.transform.scale ?? primary.transform.scale ?? { x: 1, y: 1 };
+      const nextScale = computeScale(primary, preScale);
+      commitPropertyValue(
+        doc,
+        sceneId,
+        primary,
+        'scale',
+        JSON.stringify(nextScale),
+        JSON.stringify(preScale),
+        playheadMs,
+        autoKeyframe,
+        () => commitTransforms((o) => ({ ...o.transform, scale: nextScale }), 'Scale objects'),
+        dispatch
+      );
+      return;
+    }
+
+    commitTransforms((o) => ({ ...o.transform, scale: computeScale(o) }), 'Scale objects');
   };
 
   const updateDimensionAxis = (axis: 'width' | 'height', px: number, previewOnly: boolean) => {
@@ -330,8 +402,32 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
         },
       };
     };
-    if (previewOnly) previewTransforms(updater);
-    else commitTransforms(updater, 'Resize objects');
+    if (previewOnly) {
+      previewTransforms(updater);
+      return;
+    }
+
+    if (!caps.isMulti && !dimLinked) {
+      const preVal =
+        axis === 'width'
+          ? (evaluatedSingle?.transform.size.width ?? primary.transform.size.width)
+          : (evaluatedSingle?.transform.size.height ?? primary.transform.size.height);
+      commitPropertyValue(
+        doc,
+        sceneId,
+        primary,
+        axis,
+        clamped,
+        preVal,
+        playheadMs,
+        autoKeyframe,
+        () => commitTransforms(updater, 'Resize objects'),
+        dispatch
+      );
+      return;
+    }
+
+    commitTransforms(updater, 'Resize objects');
   };
 
   return (
@@ -393,15 +489,40 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                     position: { ...o.transform.position, x: Math.round((pct / 100) * canvasW) },
                   }))
                 }
-                onChange={(pct) =>
-                  commitTransforms(
-                    (o) => ({
-                      ...o.transform,
-                      position: { ...o.transform.position, x: Math.round((pct / 100) * canvasW) },
-                    }),
-                    'Move X'
-                  )
-                }
+                onChange={(pct) => {
+                  const nextX = Math.round((pct / 100) * canvasW);
+                  if (!caps.isMulti) {
+                    const prePos = evaluatedSingle?.transform.position ?? primary.transform.position;
+                    const nextPos = { x: nextX, y: prePos.y };
+                    commitPropertyValue(
+                      doc,
+                      sceneId,
+                      primary,
+                      'position',
+                      JSON.stringify(nextPos),
+                      JSON.stringify(prePos),
+                      playheadMs,
+                      autoKeyframe,
+                      () =>
+                        commitTransforms(
+                          (o) => ({
+                            ...o.transform,
+                            position: { ...o.transform.position, x: nextX },
+                          }),
+                          'Move X'
+                        ),
+                      dispatch
+                    );
+                  } else {
+                    commitTransforms(
+                      (o) => ({
+                        ...o.transform,
+                        position: { ...o.transform.position, x: nextX },
+                      }),
+                      'Move X'
+                    );
+                  }
+                }}
               />
               <NumericScrubInput
                 label="Y"
@@ -415,20 +536,59 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                     position: { ...o.transform.position, y: Math.round((pct / 100) * canvasH) },
                   }))
                 }
-                onChange={(pct) =>
-                  commitTransforms(
-                    (o) => ({
-                      ...o.transform,
-                      position: { ...o.transform.position, y: Math.round((pct / 100) * canvasH) },
-                    }),
-                    'Move Y'
-                  )
-                }
+                onChange={(pct) => {
+                  const nextY = Math.round((pct / 100) * canvasH);
+                  if (!caps.isMulti) {
+                    const prePos = evaluatedSingle?.transform.position ?? primary.transform.position;
+                    const nextPos = { x: prePos.x, y: nextY };
+                    commitPropertyValue(
+                      doc,
+                      sceneId,
+                      primary,
+                      'position',
+                      JSON.stringify(nextPos),
+                      JSON.stringify(prePos),
+                      playheadMs,
+                      autoKeyframe,
+                      () =>
+                        commitTransforms(
+                          (o) => ({
+                            ...o.transform,
+                            position: { ...o.transform.position, y: nextY },
+                          }),
+                          'Move Y'
+                        ),
+                      dispatch
+                    );
+                  } else {
+                    commitTransforms(
+                      (o) => ({
+                        ...o.transform,
+                        position: { ...o.transform.position, y: nextY },
+                      }),
+                      'Move Y'
+                    );
+                  }
+                }}
               />
               <KeyframeButton
-                state="unavailable"
+                state={caps.isMulti ? 'unavailable' : (posKf?.state ?? 'unavailable')}
                 label="Position"
-                tooltip="Position keyframing is not yet supported in the motion engine"
+                tooltip={caps.isMulti ? 'Batch keyframing is not supported' : posKf?.tooltip}
+                onClick={() => {
+                  if (!caps.isMulti) {
+                    const curPos = evaluatedSingle?.transform.position ?? primary.transform.position;
+                    togglePropertyKeyframe(
+                      doc,
+                      sceneId,
+                      primary,
+                      'position',
+                      JSON.stringify(curPos),
+                      playheadMs,
+                      dispatch
+                    );
+                  }
+                }}
               />
             </div>
           </div>
@@ -459,9 +619,24 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                 onChange={(pct) => updateScaleAxis('y', pct, false)}
               />
               <KeyframeButton
-                state="unavailable"
+                state={caps.isMulti ? 'unavailable' : (scaleKf?.state ?? 'unavailable')}
                 label="Scale"
-                tooltip="Scale keyframing is not yet supported in the motion engine"
+                tooltip={caps.isMulti ? 'Batch keyframing is not supported' : scaleKf?.tooltip}
+                onClick={() => {
+                  if (!caps.isMulti) {
+                    const curScale =
+                      evaluatedSingle?.transform.scale ?? primary.transform.scale ?? { x: 1, y: 1 };
+                    togglePropertyKeyframe(
+                      doc,
+                      sceneId,
+                      primary,
+                      'scale',
+                      JSON.stringify(curScale),
+                      playheadMs,
+                      dispatch
+                    );
+                  }
+                }}
               />
               <RatioLockButton
                 locked={scaleLinked}
@@ -482,14 +657,47 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                 onPreview={(deg) =>
                   previewTransforms((o) => ({ ...o.transform, rotationDeg: deg }))
                 }
-                onChange={(deg) =>
-                  commitTransforms((o) => ({ ...o.transform, rotationDeg: deg }), 'Rotate')
-                }
+                onChange={(deg) => {
+                  if (!caps.isMulti) {
+                    const preRot =
+                      evaluatedSingle?.transform.rotationDeg ?? primary.transform.rotationDeg;
+                    commitPropertyValue(
+                      doc,
+                      sceneId,
+                      primary,
+                      'rotation',
+                      deg,
+                      preRot,
+                      playheadMs,
+                      autoKeyframe,
+                      () =>
+                        commitTransforms((o) => ({ ...o.transform, rotationDeg: deg }), 'Rotate'),
+                      dispatch
+                    );
+                  } else {
+                    commitTransforms((o) => ({ ...o.transform, rotationDeg: deg }), 'Rotate');
+                  }
+                }}
               />
               <KeyframeButton
-                state="unavailable"
+                state={caps.isMulti ? 'unavailable' : (rotKf?.state ?? 'unavailable')}
                 label="Rotation"
-                tooltip="Rotation keyframing is not yet supported in the motion engine"
+                tooltip={caps.isMulti ? 'Batch keyframing is not supported' : rotKf?.tooltip}
+                onClick={() => {
+                  if (!caps.isMulti) {
+                    const curRot =
+                      evaluatedSingle?.transform.rotationDeg ?? primary.transform.rotationDeg;
+                    togglePropertyKeyframe(
+                      doc,
+                      sceneId,
+                      primary,
+                      'rotation',
+                      curRot,
+                      playheadMs,
+                      dispatch
+                    );
+                  }
+                }}
               />
               <div className="property-field__icon-group">
                 <button
@@ -577,9 +785,16 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                 onChange={(w) => updateDimensionAxis('width', w, false)}
               />
               <KeyframeButton
-                state="unavailable"
+                state={caps.isMulti ? 'unavailable' : (widthKf?.state ?? 'unavailable')}
                 label="Width"
-                tooltip="Width keyframing is not yet supported"
+                tooltip={caps.isMulti ? 'Batch keyframing is not supported' : widthKf?.tooltip}
+                onClick={() => {
+                  if (!caps.isMulti) {
+                    const curW =
+                      evaluatedSingle?.transform.size.width ?? primary.transform.size.width;
+                    togglePropertyKeyframe(doc, sceneId, primary, 'width', curW, playheadMs, dispatch);
+                  }
+                }}
               />
               <NumericScrubInput
                 label="H"
@@ -591,9 +806,16 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                 onChange={(h) => updateDimensionAxis('height', h, false)}
               />
               <KeyframeButton
-                state="unavailable"
+                state={caps.isMulti ? 'unavailable' : (heightKf?.state ?? 'unavailable')}
                 label="Height"
-                tooltip="Height keyframing is not yet supported"
+                tooltip={caps.isMulti ? 'Batch keyframing is not supported' : heightKf?.tooltip}
+                onClick={() => {
+                  if (!caps.isMulti) {
+                    const curH =
+                      evaluatedSingle?.transform.size.height ?? primary.transform.size.height;
+                    togglePropertyKeyframe(doc, sceneId, primary, 'height', curH, playheadMs, dispatch);
+                  }
+                }}
               />
               <RatioLockButton
                 locked={dimLinked}
@@ -677,7 +899,15 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                   onChange={(pct) => {
                     const opacity = Math.max(0, Math.min(1, pct / 100));
                     if (!caps.isMulti) {
-                      commitOpacityValue(doc, sceneId, primary, playheadMs, opacity, dispatch);
+                      commitOpacityValue(
+                        doc,
+                        sceneId,
+                        primary,
+                        playheadMs,
+                        opacity,
+                        dispatch,
+                        autoKeyframe
+                      );
                     } else {
                       for (const o of objects) {
                         dispatch({
@@ -717,21 +947,60 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                     min={0}
                     unit="px"
                     onChange={(radius) => {
-                      for (const o of objects) {
-                        if (o.kind === 'shape' && o.geometry.kind === 'rectangle') {
-                          dispatch({
-                            type: 'updateSceneObject',
-                            objectId: o.id,
-                            patch: { geometry: { ...o.geometry, radius } } as Partial<SceneObject>,
-                          });
+                      if (!caps.isMulti && primary.kind === 'shape' && primary.geometry.kind === 'rectangle') {
+                        const preCr =
+                          evaluatedSingle?.overrideCornerRadius ?? primary.geometry.radius;
+                        commitPropertyValue(
+                          doc,
+                          sceneId,
+                          primary,
+                          'cornerRadius',
+                          radius,
+                          preCr,
+                          playheadMs,
+                          autoKeyframe,
+                          () =>
+                            dispatch({
+                              type: 'updateSceneObject',
+                              objectId: primary.id,
+                              patch: {
+                                geometry: { ...primary.geometry, radius },
+                              } as Partial<SceneObject>,
+                            }),
+                          dispatch
+                        );
+                      } else {
+                        for (const o of objects) {
+                          if (o.kind === 'shape' && o.geometry.kind === 'rectangle') {
+                            dispatch({
+                              type: 'updateSceneObject',
+                              objectId: o.id,
+                              patch: { geometry: { ...o.geometry, radius } } as Partial<SceneObject>,
+                            });
+                          }
                         }
                       }
                     }}
                   />
                   <KeyframeButton
-                    state="unavailable"
+                    state={caps.isMulti ? 'unavailable' : (cornerKf?.state ?? 'unavailable')}
                     label="Corner radius"
-                    tooltip="Corner radius keyframing is not yet supported"
+                    tooltip={caps.isMulti ? 'Batch keyframing is not supported' : cornerKf?.tooltip}
+                    onClick={() => {
+                      if (!caps.isMulti && primary.kind === 'shape' && primary.geometry.kind === 'rectangle') {
+                        const curCr =
+                          evaluatedSingle?.overrideCornerRadius ?? primary.geometry.radius;
+                        togglePropertyKeyframe(
+                          doc,
+                          sceneId,
+                          primary,
+                          'cornerRadius',
+                          curCr,
+                          playheadMs,
+                          dispatch
+                        );
+                      }
+                    }}
                   />
                 </div>
               </div>
@@ -969,9 +1238,21 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                   />
                 </div>
                 <KeyframeButton
-                  state="unavailable"
-                  label="Fill color"
-                  tooltip="Fill color keyframing is not yet supported"
+                  state={fillKf?.state ?? 'unavailable'}
+                  label="Fill"
+                  tooltip={fillKf?.tooltip}
+                  onClick={() => {
+                    const curColor = evaluatedSingle?.overrideColor ?? firstFillColor;
+                    togglePropertyKeyframe(
+                      doc,
+                      sceneId,
+                      paintObj,
+                      'fill',
+                      JSON.stringify({ color: curColor, opacity: firstFillOpacity / 100 }),
+                      playheadMs,
+                      dispatch
+                    );
+                  }}
                 />
                 <button
                   type="button"
@@ -1147,9 +1428,26 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                   />
                 </div>
                 <KeyframeButton
-                  state="unavailable"
-                  label="Stroke color"
-                  tooltip="Stroke keyframing is not yet supported"
+                  state={strokeKf?.state ?? 'unavailable'}
+                  label="Stroke"
+                  tooltip={strokeKf?.tooltip}
+                  onClick={() => {
+                    const curColor = evaluatedSingle?.overrideStrokeColor ?? firstStrokeColor;
+                    const curW = evaluatedSingle?.overrideStrokeWidth ?? firstStroke.width;
+                    togglePropertyKeyframe(
+                      doc,
+                      sceneId,
+                      strokeObj,
+                      'stroke',
+                      JSON.stringify({
+                        color: curColor,
+                        opacity: firstStrokeOpacity / 100,
+                        width: curW,
+                      }),
+                      playheadMs,
+                      dispatch
+                    );
+                  }}
                 />
                 <button
                   type="button"
@@ -1421,7 +1719,8 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                       `Edit ${EFFECT_LABELS[updated.kind]}`
                     );
                   },
-                  dispatch
+                  dispatch,
+                  autoKeyframe
                 );
               }}
               onClose={() => setEditingEffectId(null)}
@@ -1644,7 +1943,15 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                   aria-pressed={isSelectedPose}
                   title={pose.name}
                   onClick={() =>
-                    commitPoseSelection(doc, sceneId, primary, playheadMs, pose.id, dispatch)
+                    commitPoseSelection(
+                      doc,
+                      sceneId,
+                      primary,
+                      playheadMs,
+                      pose.id,
+                      dispatch,
+                      autoKeyframe
+                    )
                   }
                 >
                   <ArtworkThumbnail artwork={doc.artworks[pose.artworkId]} />

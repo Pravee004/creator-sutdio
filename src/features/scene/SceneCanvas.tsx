@@ -1,6 +1,7 @@
 import { SceneSpotlight } from '../../components/render/SceneSpotlight';
 import { ObjectHighlight } from '../../components/render/ObjectHighlight';
 import { MotionPathOverlay } from './MotionPathOverlay';
+import { MotionPathControls } from './MotionPathControls';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
   AlignCenter,
@@ -28,6 +29,7 @@ import { useEditorStore, type SceneToolId } from '../../application/editorStore'
 import { openObjectArtwork } from '../../application/openObjectArtwork';
 import { evaluateSceneVisualState } from '../../engines/actions';
 import { compileScene } from '../../engines/timeline';
+import { commitPropertyValue } from './panels/propertyKeyframeAdapter';
 import { SceneObjectContent } from '../../components/render/SceneObjectContent';
 import { ArtworkSvgNodes } from '../../components/render/ArtworkRenderer';
 import {
@@ -333,7 +335,31 @@ export const SceneCanvas: React.FC = () => {
           }
         }
         if (ids.length > 0) {
-          dispatch({ type: 'transformObjects', objectIds: ids, transforms });
+          const isAutoKey = useEditorStore.getState().autoKeyframe;
+          if (isAutoKey) {
+            for (let i = 0; i < ids.length; i++) {
+              const oid = ids[i]!;
+              const obj = doc.objects[oid];
+              const nextT = transforms[i]!;
+              const startItem = startTransforms.find((s) => s.id === oid);
+              if (obj && startItem) {
+                commitPropertyValue(
+                  doc,
+                  activeSceneId,
+                  obj,
+                  'position',
+                  JSON.stringify(nextT.position),
+                  JSON.stringify(startItem.t.position),
+                  playheadMs,
+                  true,
+                  () => dispatch({ type: 'transformObjects', objectIds: [oid], transforms: [nextT] }),
+                  dispatch
+                );
+              }
+            }
+          } else {
+            dispatch({ type: 'transformObjects', objectIds: ids, transforms });
+          }
         }
       }
       clearTransientTransforms();
@@ -600,6 +626,7 @@ export const SceneCanvas: React.FC = () => {
                 >
                   <FlipVertical2 size={14} />
                 </button>
+                <MotionPathControls object={primarySelectedObj} />
                 <button
                   type="button"
                   className="cs-tool-btn"

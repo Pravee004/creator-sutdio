@@ -39,6 +39,12 @@
     }
   }
 
+  &--mixed {
+    color: var(--cs-warning);
+    border-color: var(--cs-warning);
+    background: color-mix(in srgb, var(--cs-warning) 14%, var(--cs-bg-input));
+  }
+
   &--unavailable,
   &:disabled {
     opacity: 0.35;

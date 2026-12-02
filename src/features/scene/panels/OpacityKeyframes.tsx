@@ -52,7 +52,7 @@ export function OpacityKeyframes({action,doc}:{action:Action;doc:ProjectDocument
           <NumericScrubInput label="Value" ariaLabel="Opacity key value" value={Number(current.value)*100} min={0} max={100} unit="%"
             onChange={pct=>save(keys.map(k=>k===current?{...k,value:pct/100}:k))}/>
         </div>
-        <div className="cs-key-editor__header"><select aria-label="Key interpolation" value={current.easingToNext} className="cs-canvas-toolbar__select"
+        <div className="cs-key-editor__header"><select aria-label="Key interpolation" value={typeof current.easingToNext === 'string' ? current.easingToNext : 'easeInOut'} className="cs-canvas-toolbar__select"
           onChange={e=>save(keys.map(k=>k===current?{...k,easingToNext:e.target.value as Easing}:k))}>
           {Object.entries({hold:'Hold',linear:'Linear',easeIn:'Ease in',easeOut:'Ease out',easeInOut:'Ease in and out'}).map(([v,label])=><option key={v} value={v}>{label}</option>)}
         </select><button type="button" className="cs-tool-btn" aria-label="Delete opacity key" onClick={()=>{save(keys.filter(k=>k!==current));setSelected('');}}><Trash2 size={13}/></button></div>

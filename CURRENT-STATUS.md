@@ -1,47 +1,41 @@
 # Canopy Studio — Current Status
 
 **Last Updated:** 2026-12-02  
-**Current Milestone:** Phase 03 — Effects System (Completed)
+**Current Milestone:** Phase 11 — Easing and Spring Animation (`11-EASING-AND-SPRING.md`) (Completed)
 
 ## Implementation Status
 
 - **Phase 01 — Property Panel Redesign & Pose Keyframes:** Completed.
 - **Phase 02 — Unified Animations & Animation Styles:** Completed.
-- **Phase 03 — Effects System (7 Effects):** Completed.
-  - **Catalog (`src/engines/effectRegistry.ts`):** Exactly 7 effects (`Inner shadow`, `Drop shadow`, `Layer blur`, `Background blur`, `Noise`, `Texture`, `3D transform`), omitting Glass, Shader, and Perspective.
-  - **Inspector UI (`src/features/scene/panels/EffectPickerPopover.tsx`, `EffectEditorPopover.tsx`, `ObjectInspector.tsx`):** Anchored picker with keyboard nav, multiple instances (including multiple shadows), singleton `3D transform`, Eye enable/disable, Minus atomic removal (`removeObjectEffect` command), and floating editors with interactive 3D orientation pad.
-  - **Keyframes (`src/features/scene/panels/effectKeyframeAdapter.ts`, `src/engines/actions.ts`):** One common keyframe diamond per effect instance on the Effects list row (`effect:<effectId>` channel on `Action.channelTracks`). Captures full `effect.params` snapshots, interpolates numeric and RGBA color values smoothly, uses Hold/Step for discrete modes/toggles, and removes owned keyframes atomically with undo/redo.
-  - **Floating Editors (`src/features/scene/panels/EffectEditorPopover.tsx`):** Compact editors with no per-property keyframe diamonds; edits update the active keyframe at the playhead when present, or base `params` otherwise.
-  - **Rendering (`src/components/render/EffectRenderer.tsx`, `SceneCanvas.tsx`, `LessonPlayer.tsx`):** Shared SVG `<filter>` pipeline (Inner shadow, Drop shadow with spread/masking, Layer blur, deterministic seeded Noise, procedural Texture displacement) + 2.5D affine SVG matrix for `3D transform` + `backdrop-filter` `<foreignObject>` for `Background blur`.
+- **Phase 03 — Effects System (7 Effects):** Completed (common per-effect instance keyframing).
+- **Phase 04 — Unified Keyframe System (`08-KEYFRAME-SYSTEM.md`):** Completed.
+- **Phase 05 — Dynamic Motion Timeline (`09-MOTION-TIMELINE.md`):** Completed.
+- **Phase 06 — Motion Path Editor (`10-MOTION-PATH-EDITOR.md`):** Completed.
+- **Phase 11 — Easing & Spring Animation (`11-EASING-AND-SPRING.md`):** Completed.
+  - **Easing & Spring Engine (`models.ts`, `easing.ts`, `actions.ts`, `motionPathGeometry.ts`):** Extended `Easing` union (`EasingPresetName | EasingRef`) with backward-compatible presets (`Hold`, `Linear`, `Ease in`, `Ease out`, `Ease in and out`, `Ease in back`, `Ease out back`, `Ease in and out back`), custom cubic Bézier (`x1/x2` in `[0,1]`, `y1/y2` in `[-4,4]`, Newton-Raphson + bisection solver), and analytic spring physics (`Gentle`, `Smooth`, `Snappy`, `Bouncy`, `Custom`, `fixed-duration-v1` endpoint smoothstep correction, settling warning).
+  - **Interactive Curve & Spring Editor (`EasingEditorPopover.tsx`, `EasingEditorPopover.scss`):** Anchored `PropertyPopover` with preset selector, `Curve | Spring` tabs, draggable/keyboard-accessible Bézier handles with overshoot-aware Y axis, `X1/Y1/X2/Y2` and `Mass/Stiffness/Damping/Initial velocity` inputs, `Reset`, and live `rAF` canvas `Preview`.
+  - **Integrated Entry Points (`StyleEditorPopover.tsx`, `MotionPathControls.tsx`, `TimelineShell.tsx`):** Unified easing editing for animation presets, motion path segments, and timeline keyframe segments while enforcing `Hold` for `pose` channels.
 
 ## Modified / Added Files
 
 - `src/domain/models.ts`
-- `src/application/commands.ts`
-- `src/application/projectStore.ts`
-- `src/engines/effectRegistry.ts`
+- `src/application/editorStore.ts`
 - `src/engines/actions.ts`
-- `src/components/render/EffectRenderer.tsx` & `.scss`
+- `src/features/scene/motionPathGeometry.ts`
+- `src/features/scene/MotionPathOverlay.tsx` & `.scss`
+- `src/features/scene/MotionPathControls.tsx`
 - `src/features/scene/SceneCanvas.tsx`
-- `src/features/player/LessonPlayer.tsx`
-- `src/features/scene/panels/objectCapabilities.ts`
-- `src/features/scene/panels/effectKeyframeAdapter.ts`
-- `src/features/scene/panels/EffectPickerPopover.tsx`
-- `src/features/scene/panels/EffectEditorPopover.tsx` & `.scss`
-- `src/features/scene/panels/ObjectInspector.tsx`
-- `src/engines/__tests__/effectsSystem.test.ts`
-- `src/features/scene/panels/__tests__/ObjectInspector.test.tsx`
+- `src/features/scene/__tests__/MotionPathEditor.test.tsx`
 
 ## Verification
 
 - `npm run typecheck` — Passed
 - `npm run lint` — Passed
-- `npm test` — Passed (7 test files, 36/36 tests)
+- `npm test` — Passed (10 test files, 43/43 tests)
 - `npm run build` — Passed
 
-## Known Renderer / Engine Limitations
+## Pending / Deferred (Next Phase)
 
-- **Progressive Blur (Layer & Background):** The UI preserves independent `Uniform` and `Progressive` (`Start` / `End`) parameters and keyframes, while the current SVG filter renderer averages `(start + end) / 2` for `stdDeviation` (a true spatially varying multi-band mask pass is pending).
-- **Duo Noise:** `Duo` mode stores both colors independently; the current SVG `<feColorMatrix>` pass tints using the primary noise color.
-- **Background Blur in Static SVG Export:** Live browser canvas and Lesson Player render `backdrop-filter` via `<foreignObject>`, which may not be preserved in static SVG-only exports.
-- **Color Keyframing:** Alpha (`opacity`) keyframes are supported on shadows and Mono noise; RGB color interpolation keyframes and expandable per-effect timeline sub-tracks remain pending.
+- **Phase 11 — Advanced Easing & Spring Editor:** Custom cubic-bezier graph editor & spring physics parameters.
+- **Arc-Length Constant-Speed Traversal:** Cubic motion paths currently use parametric traversal with temporal easing; optional arc-length reparameterization is deferred.
+- **Preset-Derived Read-Only Path Preview:** Authoring manual Position paths is fully supported; displaying a read-only overlay for compound `style` presets (e.g. `Orbit`, `Slide`) is deferred.

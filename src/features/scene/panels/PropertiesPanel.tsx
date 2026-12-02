@@ -346,8 +346,8 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
           {timing.kind === 'range' && !action.channelTracks.some(c=>c.property==='opacity' && c.keyframes.length) && (
             <VisualPresetPicker
               label="Easing"
-              value={timing.easing}
-              options={EASING_PRESETS.map(preset => ({ ...preset, preview: <svg className="cs-easing-curve" viewBox="0 0 36 18" aria-hidden="true">
+              value={typeof timing.easing === 'string' ? timing.easing : 'easeInOut'}
+              options={EASING_PRESETS.map(preset => ({ value: String(preset.value), label: preset.label, preview: <svg className="cs-easing-curve" viewBox="0 0 36 18" aria-hidden="true">
                 <path d={{linear:'M2 16L34 2',easeIn:'M2 16Q26 16 34 2',easeOut:'M2 16Q10 2 34 2',easeInOut:'M2 16C22 16 14 2 34 2'}[preset.value as 'linear' | 'easeIn' | 'easeOut' | 'easeInOut']}/>
               </svg> }))}
               columns={2}
@@ -359,7 +359,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
                     ...action,
                     schedule: {
                       ...action.schedule,
-                      timing: { ...timing, easing },
+                      timing: { ...timing, easing: easing as Easing },
                     },
                   },
                 })

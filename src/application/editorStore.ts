@@ -3,12 +3,27 @@ import type {
   ActionId,
   ActivityId,
   ClipId,
+  Easing,
+  KeyframeId,
   Ms,
   ObjectId,
   SceneId,
   Transform,
   WorkspacePreferences,
 } from '../domain/models';
+
+export interface SelectedKeyframeRef {
+  actionId: ActionId;
+  property: string;
+  keyId: KeyframeId;
+}
+
+export interface CopiedKeyframeItem {
+  property: string;
+  timeOffsetMs: Ms;
+  value: number | string;
+  easingToNext: Easing;
+}
 import type { EvaluatedObjectState } from '../engines/actions';
 import { DEFAULT_PREFERENCES, LocalStoragePreferencesRepository } from '../adapters/storage/indexedDbRepo';
 
@@ -48,10 +63,18 @@ export interface EditorSessionState {
   mappingExpanded: boolean;
   timeline: { kind: 'scene' } | { kind: 'object'; objectId: ObjectId };
   timelineCollapsed: boolean;
+  expandedLayerIds: Record<string, boolean>;
+  timelineLoop: boolean;
+  timelineSnap: boolean;
+  showMotionPath: boolean;
+  motionPathEditMode: boolean;
   playheadMs: Ms;
   viewport: { x: number; y: number; zoom: number };
   transientTransforms: Partial<Record<ObjectId, Transform>>;
   hoverPreview: { objectId: ObjectId; evaluated: EvaluatedObjectState } | null;
+  autoKeyframe: boolean;
+  selectedKeys: SelectedKeyframeRef[];
+  copiedKeys: CopiedKeyframeItem[];
   preferences: WorkspacePreferences;
   canvasPickRequest: {
     label: string;
@@ -74,11 +97,21 @@ export interface EditorSessionState {
   openObjectTimeline: (objectId: ObjectId) => void;
   closeObjectTimeline: () => void;
   toggleTimelineCollapsed: () => void;
+  toggleLayerExpanded: (objectId: ObjectId) => void;
+  setLayerExpanded: (objectId: ObjectId, expanded: boolean) => void;
+  setTimelineLoop: (loop: boolean) => void;
+  setTimelineSnap: (snap: boolean) => void;
+  setShowMotionPath: (show: boolean) => void;
+  setMotionPathEditMode: (editing: boolean) => void;
   setPlayheadMs: (ms: Ms) => void;
   setViewport: (viewport: Partial<{ x: number; y: number; zoom: number }>) => void;
   setTransientTransform: (objectId: ObjectId, transform: Transform | null) => void;
   clearTransientTransforms: () => void;
   setHoverPreview: (preview: { objectId: ObjectId; evaluated: EvaluatedObjectState } | null) => void;
+  setAutoKeyframe: (enabled: boolean) => void;
+  setSelectedKeys: (keys: SelectedKeyframeRef[]) => void;
+  toggleKeySelection: (ref: SelectedKeyframeRef, additive: boolean) => void;
+  setCopiedKeys: (keys: CopiedKeyframeItem[]) => void;
   updatePreferences: (patch: Partial<WorkspacePreferences>) => void;
   startCanvasPick: (req: EditorSessionState['canvasPickRequest']) => void;
   cancelCanvasPick: () => void;
@@ -101,10 +134,18 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
   mappingExpanded: false,
   timeline: { kind: 'scene' },
   timelineCollapsed: false,
+  expandedLayerIds: {},
+  timelineLoop: false,
+  timelineSnap: true,
+  showMotionPath: true,
+  motionPathEditMode: false,
   playheadMs: 0,
   viewport: { x: 0, y: 0, zoom: 0.45 },
   transientTransforms: {},
   hoverPreview: null,
+  autoKeyframe: false,
+  selectedKeys: [],
+  copiedKeys: [],
   preferences: typeof window !== 'undefined' ? prefsRepo.load() : { ...DEFAULT_PREFERENCES },
   canvasPickRequest: null,
 
@@ -157,6 +198,24 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
   openObjectTimeline: (objectId) => set({ timeline: { kind: 'object', objectId }, timelineCollapsed: false }),
   closeObjectTimeline: () => set({ timeline: { kind: 'scene' } }),
   toggleTimelineCollapsed: () => set((s) => ({ timelineCollapsed: !s.timelineCollapsed })),
+  toggleLayerExpanded: (objectId) =>
+    set((s) => ({
+      expandedLayerIds: {
+        ...s.expandedLayerIds,
+        [objectId]: !s.expandedLayerIds[objectId],
+      },
+    })),
+  setLayerExpanded: (objectId, expanded) =>
+    set((s) => ({
+      expandedLayerIds: {
+        ...s.expandedLayerIds,
+        [objectId]: expanded,
+      },
+    })),
+  setTimelineLoop: (timelineLoop) => set({ timelineLoop }),
+  setTimelineSnap: (timelineSnap) => set({ timelineSnap }),
+  setShowMotionPath: (showMotionPath) => set({ showMotionPath }),
+  setMotionPathEditMode: (motionPathEditMode) => set({ motionPathEditMode }),
   setPlayheadMs: (ms) => set({ playheadMs: Math.max(0, Math.round(ms)) }),
   setViewport: (patch) => set((s) => ({ viewport: { ...s.viewport, ...patch } })),
 
@@ -170,6 +229,24 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
 
   clearTransientTransforms: () => set({ transientTransforms: {} }),
   setHoverPreview: (hoverPreview) => set({ hoverPreview }),
+  setAutoKeyframe: (autoKeyframe) => set({ autoKeyframe }),
+  setSelectedKeys: (selectedKeys) => set({ selectedKeys }),
+  toggleKeySelection: (ref, additive) =>
+    set((s) => {
+      const exists = s.selectedKeys.some(
+        (k) => k.actionId === ref.actionId && k.property === ref.property && k.keyId === ref.keyId
+      );
+      if (!additive) return { selectedKeys: [ref] };
+      if (exists) {
+        return {
+          selectedKeys: s.selectedKeys.filter(
+            (k) => !(k.actionId === ref.actionId && k.property === ref.property && k.keyId === ref.keyId)
+          ),
+        };
+      }
+      return { selectedKeys: [...s.selectedKeys, ref] };
+    }),
+  setCopiedKeys: (copiedKeys) => set({ copiedKeys }),
 
   updatePreferences: (patch) =>
     set((s) => {

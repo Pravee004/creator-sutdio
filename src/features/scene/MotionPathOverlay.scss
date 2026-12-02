@@ -1,0 +1,50 @@
+.cs-motion-path-overlay {
+  &__segment {
+    fill: none;
+    stroke: var(--cs-accent-strong);
+    pointer-events: none;
+
+    &--hold {
+      opacity: 0.6;
+    }
+  }
+
+  &__mark {
+    fill: var(--cs-accent-strong);
+    opacity: 0.7;
+    pointer-events: none;
+  }
+
+  &__handle-line {
+    stroke: var(--cs-text-secondary);
+    pointer-events: none;
+  }
+
+  &__handle {
+    fill: var(--cs-bg-panel);
+    stroke: var(--cs-accent-strong);
+    cursor: grab;
+
+    &:hover {
+      fill: var(--cs-accent-strong);
+    }
+  }
+
+  &__point {
+    cursor: grab;
+
+    rect {
+      fill: var(--cs-bg-panel);
+      stroke: var(--cs-accent-strong);
+    }
+
+    &--endpoint rect {
+      stroke: var(--cs-text);
+    }
+
+    &--selected rect {
+      fill: var(--cs-accent-strong);
+      stroke: var(--cs-text);
+    }
+  }
+}

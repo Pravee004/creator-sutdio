@@ -97,10 +97,13 @@ function ObjectLayer({doc,obj,ev,transform,session}:ObjectLayerProps) {
         : 'none');
     const firstStroke = obj.appearance.strokes[0];
     const stroke =
-      firstStroke && firstStroke.enabled !== false && firstStroke.paint.kind === 'solid'
+      ev?.overrideStrokeColor ??
+      (firstStroke && firstStroke.enabled !== false && firstStroke.paint.kind === 'solid'
         ? firstStroke.paint.color
-        : 'none';
-    const sw = firstStroke && firstStroke.enabled !== false ? firstStroke.width : 0;
+        : 'none');
+    const sw =
+      ev?.overrideStrokeWidth ??
+      (firstStroke && firstStroke.enabled !== false ? firstStroke.width : 0);
     if (obj.geometry.kind === 'ellipse') {
       content = (
         <ellipse
@@ -120,7 +123,7 @@ function ObjectLayer({doc,obj,ev,transform,session}:ObjectLayerProps) {
           y={y}
           width={width}
           height={height}
-          rx={obj.geometry.radius}
+          rx={ev?.overrideCornerRadius ?? obj.geometry.radius}
           fill={fill}
           stroke={stroke}
           strokeWidth={sw}

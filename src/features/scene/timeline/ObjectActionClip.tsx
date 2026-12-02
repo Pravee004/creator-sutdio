@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
-import type { Action, PoseId } from '../../../domain/models';
+import type { Action, KeyframeId, PoseId } from '../../../domain/models';
 import { useProjectStore } from '../../../application/projectStore';
 import { useEditorStore } from '../../../application/editorStore';
+import { moveKeyframeByDelta } from './keyframeCommands';
 
 export function ObjectActionClip({
   action,
@@ -14,10 +15,14 @@ export function ObjectActionClip({
   limit: number;
   origin:number;
 }) {
+  const doc = useProjectStore((s) => s.document);
   const dispatch = useProjectStore((s) => s.dispatch);
-  const poses = useProjectStore((s) => s.document?.poses);
+  const poses = doc?.poses;
   const select = useEditorStore((s) => s.selectAction);
+  const selectedKeys = useEditorStore((s) => s.selectedKeys);
+  const toggleKeySelection = useEditorStore((s) => s.toggleKeySelection);
   const selected = useEditorStore((s) => s.selectedActionId === action.id);
+  const [dragKey, setDragKey] = useState<{ keyId: KeyframeId; deltaMs: number } | null>(null);
   const timing = action.schedule.timing;
   const start = timing.kind === 'range' ? timing.range.startMs : timing.atMs;
   const end = timing.kind === 'range' ? timing.range.endMs : start;
@@ -118,17 +123,78 @@ export function ObjectActionClip({
       </span>
       {timing.kind === 'range' && <span className="cs-clip__trim-right" />}
     </button>
-    {action.channelTracks.find(c=>c.property==='opacity')?.keyframes.map(key=><button type="button" key={key.id}
-      className="cs-timeline-key" aria-label={'Seek opacity key at '+key.timeMs+' ms'} title={key.timeMs+' ms · '+Math.round(Number(key.value)*100)+'%'}
-      style={{left:(key.timeMs + range.start-start)*scale}} onClick={()=>{select(action.id);useEditorStore.getState().setPlayheadMs(origin+key.timeMs);}}>
-      <span/></button>)}
-    {action.channelTracks.find(c=>c.property==='pose')?.keyframes.map(key=><button type="button" key={key.id}
-      className="cs-timeline-key" aria-label={'Seek pose key at '+key.timeMs+' ms'} title={key.timeMs+' ms · '+(poses?.[key.value as PoseId]?.name ?? String(key.value))}
-      style={{left:(key.timeMs + range.start-start)*scale}} onClick={()=>{select(action.id);useEditorStore.getState().setPlayheadMs(origin+key.timeMs);}}>
-      <span/></button>)}
-    {action.channelTracks.filter(c=>c.property.startsWith('effect:')).flatMap(ch=>ch.keyframes.map(key=><button type="button" key={key.id}
-      className="cs-timeline-key" aria-label={'Seek effect key at '+key.timeMs+' ms'} title={key.timeMs+' ms · Effect'}
-      style={{left:(key.timeMs + range.start-start)*scale}} onClick={()=>{select(action.id);useEditorStore.getState().setPlayheadMs(origin+key.timeMs);}}>
-      <span/></button>))}
+    {action.channelTracks.flatMap((ch) =>
+      ch.keyframes.map((key) => {
+        const isKeySelected = selectedKeys.some(
+          (sk) => sk.actionId === action.id && sk.property === ch.property && sk.keyId === key.id
+        );
+        const offsetMs = dragKey?.keyId === key.id ? dragKey.deltaMs : 0;
+        const displayTimeMs = Math.max(0, key.timeMs + offsetMs);
+        const label =
+          ch.property === 'opacity'
+            ? `${Math.round(Number(key.value) * 100)}%`
+            : ch.property === 'pose'
+              ? poses?.[key.value as PoseId]?.name ?? String(key.value)
+              : ch.property;
+
+        return (
+          <button
+            type="button"
+            key={`${ch.id}_${key.id}`}
+            className={`cs-timeline-key ${isKeySelected ? 'cs-timeline-key--selected' : ''}`}
+            aria-label={`Seek ${ch.property} key at ${key.timeMs} ms`}
+            aria-pressed={isKeySelected}
+            title={`${(displayTimeMs / 1000).toFixed(2)}s · ${label} (drag to retime)`}
+            style={{ left: (displayTimeMs + range.start - start) * scale }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              const startX = e.clientX;
+              let moved = false;
+              let finalDelta = 0;
+              e.currentTarget.setPointerCapture(e.pointerId);
+
+              const onMove = (ev: PointerEvent) => {
+                const dx = ev.clientX - startX;
+                if (Math.abs(dx) > 3) moved = true;
+                finalDelta = 50 * Math.round(dx / scale / 50);
+                setDragKey({ keyId: key.id, deltaMs: finalDelta });
+              };
+              const onUp = () => {
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+                window.removeEventListener('pointercancel', onCancel);
+                setDragKey(null);
+                if (moved && finalDelta !== 0 && doc) {
+                  moveKeyframeByDelta(
+                    doc,
+                    { actionId: action.id, property: ch.property, keyId: key.id },
+                    finalDelta,
+                    dispatch
+                  );
+                } else {
+                  toggleKeySelection(
+                    { actionId: action.id, property: ch.property, keyId: key.id },
+                    e.shiftKey
+                  );
+                  select(action.id);
+                  useEditorStore.getState().setPlayheadMs(origin + key.timeMs);
+                }
+              };
+              const onCancel = () => {
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+                window.removeEventListener('pointercancel', onCancel);
+                setDragKey(null);
+              };
+              window.addEventListener('pointermove', onMove);
+              window.addEventListener('pointerup', onUp);
+              window.addEventListener('pointercancel', onCancel);
+            }}
+          >
+            <span />
+          </button>
+        );
+      })
+    )}
     </>);
 }

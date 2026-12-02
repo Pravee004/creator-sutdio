@@ -143,7 +143,208 @@
     background: var(--cs-playhead);
     pointer-events: none;
     z-index: 10;
+
+    &--recording {
+      background: var(--cs-danger);
+    }
   }
+
+  &__snap-guide {
+    position: absolute;
+    inset-block: 0;
+    inline-size: 1px;
+    background: var(--cs-warning);
+    pointer-events: none;
+    z-index: 9;
+  }
+
+  &__empty-msg {
+    padding: 12px;
+    font-size: var(--cs-text-meta);
+    color: var(--cs-text-muted);
+  }
+
+  &__record-btn--active {
+    color: var(--cs-danger);
+
+    svg {
+      fill: currentColor;
+    }
+  }
+}
+
+.cs-motion-row-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  block-size: 28px;
+  padding-inline: 6px;
+  border-block-end: 1px solid var(--cs-border);
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+
+  &:hover {
+    background: var(--cs-bg-hover);
+  }
+
+  &--selected {
+    background: var(--cs-bg-selected);
+  }
+
+  &--child {
+    padding-inline-start: 22px;
+    background: color-mix(in srgb, var(--cs-bg-input) 50%, transparent);
+  }
+
+  &__chevron {
+    inline-size: 16px;
+    block-size: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    background: transparent;
+    color: var(--cs-text-secondary);
+    padding: 0;
+    flex-shrink: 0;
+
+    &:disabled {
+      opacity: 0;
+      cursor: default;
+    }
+  }
+
+  &__icon {
+    color: var(--cs-accent-strong);
+    flex-shrink: 0;
+
+    &--audio {
+      color: var(--cs-success);
+    }
+
+    &--activity {
+      color: var(--cs-warning);
+    }
+  }
+
+  &__prop-dot {
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: 1px;
+    transform: rotate(45deg);
+    background: var(--cs-accent);
+    flex-shrink: 0;
+    margin-inline: 3px;
+  }
+
+  &__label {
+    flex: 1;
+    min-inline-size: 0;
+    font-size: var(--cs-text-control);
+    color: var(--cs-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+}
+
+.cs-motion-lane {
+  position: relative;
+  block-size: 28px;
+  border-block-end: 1px solid var(--cs-border);
+
+  &--child {
+    background: color-mix(in srgb, var(--cs-bg-input) 35%, transparent);
+  }
+
+  > .cs-clip {
+    block-size: 20px;
+    inset-block-start: 4px;
+    bottom: auto;
+  }
+}
+
+.cs-motion-summary-key {
+  position: absolute;
+  inset-block-start: 50%;
+  inline-size: 6px;
+  block-size: 6px;
+  background: var(--cs-text);
+  transform: translate(-50%, -50%) rotate(45deg);
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+.cs-motion-span-line {
+  position: absolute;
+  inset-block-start: 50%;
+  block-size: 2px;
+  transform: translateY(-50%);
+  background: color-mix(in srgb, var(--cs-accent) 55%, transparent);
+  pointer-events: none;
+}
+
+.cs-motion-key {
+  inset-block-start: 5px;
+
+  &--out span {
+    opacity: 0.4;
+  }
+}
+
+.cs-motion-preset-bar {
+  position: absolute;
+  inset-block-start: 5px;
+  block-size: 18px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--cs-accent) 45%, var(--cs-bg-elevated));
+  border: 1px solid var(--cs-accent);
+  color: var(--cs-text);
+  font-size: 10px;
+  display: flex;
+  align-items: center;
+  padding-inline: 6px;
+  cursor: grab;
+  overflow: hidden;
+
+  &--selected {
+    border-color: var(--cs-text);
+    background: var(--cs-accent);
+    color: var(--cs-on-accent);
+  }
+
+  &--disabled {
+    opacity: 0.45;
+  }
+
+  > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.cs-motion-interaction-badge {
+  position: absolute;
+  inset-inline-start: 8px;
+  inset-block-start: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--cs-warning) 20%, var(--cs-bg-elevated));
+  border: 1px solid var(--cs-warning);
+  color: var(--cs-text);
+  font-size: 10px;
 }
 
 .cs-track-header {
@@ -265,6 +466,11 @@
 .cs-track-lane > .cs-clip { height: 20px; bottom: auto; }
 .cs-clip { border-radius: 3px; }
 .cs-timeline-key {
+  &--selected span {
+    background: var(--cs-warning);
+    border-color: var(--cs-text);
+    transform: rotate(45deg) scale(1.2);
+  }
   position:absolute; top:0; z-index:2; transform:translateX(-50%); width:18px; height:18px; background:transparent; border:0;
   span { display:inline-block; width:7px; height:7px; transform:rotate(45deg); background:var(--cs-accent-strong); border:1px solid var(--cs-bg-canvas); }
   &:hover span,&:focus-visible span { background:white; }

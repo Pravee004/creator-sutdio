@@ -244,7 +244,8 @@ export function commitEffectInstanceUpdate(
   nextEffect: VisualEffect,
   playheadMs: Ms,
   applyBaseUpdate: (eff: VisualEffect) => void,
-  dispatch: (cmd: EditorCommand, label?: string) => void
+  dispatch: (cmd: EditorCommand, label?: string) => void,
+  autoKeyframe = false
 ): void {
   if (!('params' in nextEffect)) {
     applyBaseUpdate(nextEffect);
@@ -272,5 +273,74 @@ export function commitEffectInstanceUpdate(
     );
     return;
   }
+
+  if (autoKeyframe && ctx.inClipBounds && !obj.editorLocked) {
+    const propName = effectInstanceChannelName(nextEffect.id);
+    const clip = getObjectClip(doc, obj.id);
+    const clipDuration = clip ? Math.max(200, clip.range.endMs - clip.range.startMs) : 5000;
+    const keys: Keyframe<number | string>[] = [];
+    if ((!ctx.channel || ctx.channel.keyframes.length === 0) && ctx.localTimeMs > 0) {
+      keys.push({
+        id: createId<'keyframe'>('key'),
+        timeMs: 0,
+        value: JSON.stringify('params' in ctx.evaluatedEffect ? ctx.evaluatedEffect.params : nextEffect.params),
+        easingToNext: 'linear',
+      });
+    }
+    keys.push({
+      id: createId<'keyframe'>('key'),
+      timeMs: ctx.localTimeMs,
+      value: JSON.stringify(nextEffect.params),
+      easingToNext: 'linear',
+    });
+
+    if (!ctx.action) {
+      dispatch(
+        {
+          type: 'addAction',
+          action: {
+            id: createId<'action'>('actn'),
+            sceneId,
+            name: 'Effect: Keyframes',
+            enabled: true,
+            target: { kind: 'object', objectId: obj.id },
+            schedule: {
+              kind: 'objectTime',
+              ownerObjectId: obj.id,
+              timing: {
+                kind: 'range',
+                range: { startMs: 0, endMs: Math.max(clipDuration, ctx.localTimeMs + 100) },
+                easing: 'linear',
+              },
+            },
+            channelTracks: [{ id: createId('channel'), property: propName, keyframes: keys }],
+            endBehavior: 'hold',
+            category: 'appearance',
+            spec: { type: 'changeOpacity', opacity: obj.opacity, transition: { kind: 'instant' } },
+          },
+        },
+        'Auto-key effect'
+      );
+      return;
+    }
+
+    const merged = [...(ctx.channel?.keyframes ?? []), ...keys].sort((a, b) => a.timeMs - b.timeMs);
+    const nextChannel: AnimationChannel = {
+      id: ctx.channel?.id ?? createId('channel'),
+      property: propName,
+      keyframes: merged,
+    };
+    const others = ctx.action.channelTracks.filter((c) => c !== ctx.channel);
+    dispatch(
+      {
+        type: 'replaceAction',
+        actionId: ctx.action.id,
+        next: { ...ctx.action, channelTracks: [...others, nextChannel] },
+      },
+      'Auto-key effect'
+    );
+    return;
+  }
+
   applyBaseUpdate(nextEffect);
 }

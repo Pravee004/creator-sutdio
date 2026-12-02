@@ -54,7 +54,31 @@ export interface Transform {
   anchor: Point;
 }
 
-export type Easing = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'hold';
+export type EasingPresetName =
+  | 'linear'
+  | 'easeIn'
+  | 'easeOut'
+  | 'easeInOut'
+  | 'easeInBack'
+  | 'easeOutBack'
+  | 'easeInOutBack'
+  | 'hold';
+
+export type EasingRef =
+  | { kind: 'hold' }
+  | { kind: 'linear' }
+  | { kind: 'bezier'; x1: number; y1: number; x2: number; y2: number; presetId?: string }
+  | {
+      kind: 'spring';
+      mass: number;
+      stiffness: number;
+      damping: number;
+      initialVelocity: number;
+      policy: 'fixed-duration-v1';
+      presetId?: string;
+    };
+
+export type Easing = EasingPresetName | EasingRef;
 export type Scalar = number | string | boolean;
 
 export const CURRENT_SCHEMA_VERSION = 1;
@@ -409,11 +433,22 @@ export type SceneObject = ObjectBase &
 
 // --- Timeline: Tracks, Clips, Keyframes, Audio ---
 
+export type SpatialSegmentMode = 'linear' | 'cubic';
+export type TangentMode = 'smooth' | 'independent';
+
+export interface PositionSpatialMetadata {
+  incoming?: Point;
+  outgoing?: Point;
+  tangentMode?: TangentMode;
+  outgoingSegmentMode?: SpatialSegmentMode;
+}
+
 export interface Keyframe<T> {
   id: KeyframeId;
   timeMs: Ms;
   value: T;
   easingToNext: Easing;
+  spatial?: PositionSpatialMetadata;
 }
 
 export type AudioEffect =
@@ -484,12 +519,19 @@ export type EffectChannelProperty = `effect:${string}`;
 export interface AnimationChannel {
   id: string;
   property:
+    | 'position'
+    | 'scale'
     | 'x'
     | 'y'
     | 'rotation'
     | 'scaleX'
     | 'scaleY'
+    | 'width'
+    | 'height'
     | 'opacity'
+    | 'cornerRadius'
+    | 'fill'
+    | 'stroke'
     | 'color'
     | 'pose'
     | 'text'

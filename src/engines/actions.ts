@@ -2,6 +2,7 @@ import type {
   Action,
   AssetId,
   Easing,
+  Keyframe,
   Ms,
   ObjectId,
   PathSegment,
@@ -13,6 +14,7 @@ import type {
 } from '../domain/models';
 import { getObjectClip } from './timeline';
 import { evaluateStyleAnimation, type EvaluatedTextUnit } from './styleEvaluator';
+import { evaluateEasing, normalizeEasing } from './easing';
 
 export const POSE_RATE_PER_SEC: Record<'slow' | 'normal' | 'fast', number> = {
   slow: 4,
@@ -54,6 +56,9 @@ export interface EvaluatedObjectState {
   poseId?: PoseId;
   overrideAssetId?: AssetId;
   overrideColor?: string;
+  overrideCornerRadius?: number;
+  overrideStrokeColor?: string;
+  overrideStrokeWidth?: number;
   overrideText?: string;
   appearanceBlend?: {kind:'image';from:AssetId;progress:number}|{kind:'pose';from:PoseId;progress:number};
   highlight?: EvaluatedHighlight;
@@ -69,35 +74,152 @@ export interface ActiveEventActionInstance {
   originPosition?: Point;
 }
 
-export function solveCubicBezierEasing(easing: Easing, t: number): number {
-  const clamped = Math.max(0, Math.min(1, t));
-  if (clamped === 0 || clamped === 1 || easing === 'linear') return clamped;
-  if (easing === 'hold') return clamped >= 1 ? 1 : 0;
-
-  const [x1, y1, x2, y2] =
-    easing === 'easeIn'
-      ? [0.42, 0, 1, 1]
-      : easing === 'easeOut'
-      ? [0, 0, 0.58, 1]
-      : [0.42, 0, 0.58, 1];
-
-  // Binary search u in [0,1] such that Bx(u) = clamped
-  let lo = 0;
-  let hi = 1;
-  for (let i = 0; i < 16; i++) {
-    const mid = (lo + hi) * 0.5;
-    const inv = 1 - mid;
-    const bx = 3 * inv * inv * mid * x1 + 3 * inv * mid * mid * x2 + mid * mid * mid;
-    if (bx < clamped) lo = mid;
-    else hi = mid;
-  }
-  const u = (lo + hi) * 0.5;
-  const inv = 1 - u;
-  return 3 * inv * inv * u * y1 + 3 * inv * u * u * y2 + u * u * u;
+export function solveCubicBezierEasing(
+  easing: Easing,
+  t: number,
+  durationSeconds?: number
+): number {
+  return evaluateEasing(easing, t, durationSeconds);
 }
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
+}
+
+export function evaluateScalarTrack(
+  keys: readonly { timeMs: number; value: number | string; easingToNext: Easing }[],
+  time: number
+): number | undefined {
+  const ordered = keys
+    .filter((k) => typeof k.value === 'number' && Number.isFinite(k.value))
+    .sort((a, b) => a.timeMs - b.timeMs);
+  const first = ordered[0];
+  if (!first || time < first.timeMs) return undefined;
+  if (time === first.timeMs) return Number(first.value);
+  for (let i = 1; i < ordered.length; i++) {
+    const left = ordered[i - 1]!;
+    const right = ordered[i]!;
+    if (time <= right.timeMs) {
+      const durationSeconds = Math.max(0.001, (right.timeMs - left.timeMs) / 1000);
+      const u = solveCubicBezierEasing(
+        left.easingToNext,
+        (time - left.timeMs) / Math.max(1, right.timeMs - left.timeMs),
+        durationSeconds
+      );
+      return lerp(Number(left.value), Number(right.value), u);
+    }
+  }
+  return Number(ordered[ordered.length - 1]!.value);
+}
+
+export function evaluatePairTrack(
+  keys: readonly Keyframe<number | string>[],
+  time: number
+): Point | undefined {
+  const ordered = keys
+    .filter((k) => typeof k.value === 'string' && k.value.startsWith('{'))
+    .sort((a, b) => a.timeMs - b.timeMs);
+  const first = ordered[0];
+  if (!first || time < first.timeMs) return undefined;
+  try {
+    if (time === first.timeMs) return JSON.parse(String(first.value)) as Point;
+    for (let i = 1; i < ordered.length; i++) {
+      const left = ordered[i - 1]!;
+      const right = ordered[i]!;
+      if (time <= right.timeMs) {
+        if (normalizeEasing(left.easingToNext).kind === 'hold') {
+          return time >= right.timeMs
+            ? (JSON.parse(String(right.value)) as Point)
+            : (JSON.parse(String(left.value)) as Point);
+        }
+        const durationSeconds = Math.max(0.001, (right.timeMs - left.timeMs) / 1000);
+        const u = solveCubicBezierEasing(
+          left.easingToNext,
+          (time - left.timeMs) / Math.max(1, right.timeMs - left.timeMs),
+          durationSeconds
+        );
+        const p0 = JSON.parse(String(left.value)) as Point;
+        const p3 = JSON.parse(String(right.value)) as Point;
+        if (left.spatial?.outgoingSegmentMode === 'cubic') {
+          const out = left.spatial.outgoing ?? { x: 0, y: 0 };
+          const inc = right.spatial?.incoming ?? { x: 0, y: 0 };
+          const p1 = { x: p0.x + out.x, y: p0.y + out.y };
+          const p2 = { x: p3.x + inc.x, y: p3.y + inc.y };
+          const inv = 1 - u;
+          return {
+            x: inv ** 3 * p0.x + 3 * inv ** 2 * u * p1.x + 3 * inv * u ** 2 * p2.x + u ** 3 * p3.x,
+            y: inv ** 3 * p0.y + 3 * inv ** 2 * u * p1.y + 3 * inv * u ** 2 * p2.y + u ** 3 * p3.y,
+          };
+        }
+        return { x: lerp(p0.x, p3.x, u), y: lerp(p0.y, p3.y, u) };
+      }
+    }
+    return JSON.parse(String(ordered[ordered.length - 1]!.value)) as Point;
+  } catch {
+    return undefined;
+  }
+}
+
+function interpolateHexColor(hexA: string, hexB: string, t: number): string {
+  if (!/^#[0-9a-f]{6}$/i.test(hexA) || !/^#[0-9a-f]{6}$/i.test(hexB)) {
+    return t >= 1 ? hexB : hexA;
+  }
+  return (
+    '#' +
+    [1, 3, 5]
+      .map((i) =>
+        Math.round(lerp(parseInt(hexA.slice(i, i + 2), 16), parseInt(hexB.slice(i, i + 2), 16), t))
+          .toString(16)
+          .padStart(2, '0')
+      )
+      .join('')
+      .toUpperCase()
+  );
+}
+
+export function evaluatePaintTrack(
+  keys: readonly { timeMs: number; value: number | string; easingToNext: Easing }[],
+  time: number
+): { color: string; opacity: number; width?: number } | undefined {
+  const ordered = keys
+    .filter((k) => typeof k.value === 'string' && k.value.startsWith('{'))
+    .sort((a, b) => a.timeMs - b.timeMs);
+  const first = ordered[0];
+  if (!first || time < first.timeMs) return undefined;
+  try {
+    if (time === first.timeMs) {
+      return JSON.parse(String(first.value)) as { color: string; opacity: number; width?: number };
+    }
+    for (let i = 1; i < ordered.length; i++) {
+      const left = ordered[i - 1]!;
+      const right = ordered[i]!;
+      if (time <= right.timeMs) {
+        const durationSeconds = Math.max(0.001, (right.timeMs - left.timeMs) / 1000);
+        const u = solveCubicBezierEasing(
+          left.easingToNext,
+          (time - left.timeMs) / Math.max(1, right.timeMs - left.timeMs),
+          durationSeconds
+        );
+        const a = JSON.parse(String(left.value)) as { color: string; opacity: number; width?: number };
+        const b = JSON.parse(String(right.value)) as { color: string; opacity: number; width?: number };
+        return {
+          color: interpolateHexColor(a.color, b.color, u),
+          opacity: Math.max(0, Math.min(1, lerp(a.opacity, b.opacity, u))),
+          width:
+            a.width !== undefined && b.width !== undefined
+              ? Math.max(0, lerp(a.width, b.width, u))
+              : a.width ?? b.width,
+        };
+      }
+    }
+    return JSON.parse(String(ordered[ordered.length - 1]!.value)) as {
+      color: string;
+      opacity: number;
+      width?: number;
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 export function numericChannelValue(keys: readonly {timeMs:number;value:number|string;easingToNext:Easing}[], time:number):number|undefined {
@@ -106,7 +228,7 @@ export function numericChannelValue(keys: readonly {timeMs:number;value:number|s
   if(time<=first.timeMs)return Number(first.value);
   for(let i=1;i<ordered.length;i++){
     const right=ordered[i]!,left=ordered[i-1]!;
-    if(time<=right.timeMs)return lerp(Number(left.value),Number(right.value),solveCubicBezierEasing(left.easingToNext,(time-left.timeMs)/Math.max(1,right.timeMs-left.timeMs)));
+    if(time<=right.timeMs)return lerp(Number(left.value),Number(right.value),solveCubicBezierEasing(left.easingToNext,(time-left.timeMs)/Math.max(1,right.timeMs-left.timeMs),Math.max(0.001,(right.timeMs-left.timeMs)/1000)));
   }
   return Number(ordered[ordered.length-1]!.value);
 }
@@ -153,9 +275,11 @@ export function effectChannelValue(
       const left = ordered[i - 1]!;
       const right = ordered[i]!;
       if (time <= right.timeMs) {
+        const durationSeconds = Math.max(0.001, (right.timeMs - left.timeMs) / 1000);
         const u = solveCubicBezierEasing(
           left.easingToNext,
-          (time - left.timeMs) / Math.max(1, right.timeMs - left.timeMs)
+          (time - left.timeMs) / Math.max(1, right.timeMs - left.timeMs),
+          durationSeconds
         );
         const parsedA = JSON.parse(String(left.value)) as Record<string, unknown>;
         const parsedB = JSON.parse(String(right.value)) as Record<string, unknown>;
@@ -270,7 +394,7 @@ function applySingleAction(
   const rawProgress = durationMs > 0 ? Math.max(0, Math.min(1, elapsedMs / durationMs)) : 1;
   const easing: Easing =
     action.schedule.timing.kind === 'range' ? action.schedule.timing.easing : 'linear';
-  const p = solveCubicBezierEasing(easing, rawProgress);
+  const p = solveCubicBezierEasing(easing, rawProgress, Math.max(0.001, durationMs / 1000));
 
   if (isCompleted && action.endBehavior === 'restore') {
     return;
@@ -521,10 +645,63 @@ export function evaluateSceneVisualState(
   }
 
   let priority=0;
-  // Apply scheduled actions in deterministic order
+  // 1. Evaluate manual Property: Keyframes tracks first so style presets compose on top
   for (const aid of scene.scheduledActionOrder) {
     const action = doc.actions[aid];
     if (!action || !action.enabled || action.target.kind !== 'object') continue;
+    if (!action.name.startsWith('Property:')) continue;
+    const objId = action.target.objectId;
+    const state = result[objId];
+    if (!state || !state.inClipLifetime) continue;
+
+    let localTimeMs = sceneTimeMs;
+    if (action.schedule.kind === 'objectTime') {
+      const clip = getObjectClip(doc, action.schedule.ownerObjectId);
+      if (!clip) continue;
+      localTimeMs = sceneTimeMs - clip.range.startMs;
+    }
+
+    for (const ch of action.channelTracks) {
+      if (ch.keyframes.length === 0) continue;
+      if (ch.property === 'position') {
+        const pt = evaluatePairTrack(ch.keyframes, localTimeMs);
+        if (pt) state.transform.position = pt;
+      } else if (ch.property === 'scale') {
+        const sc = evaluatePairTrack(ch.keyframes, localTimeMs);
+        if (sc) state.transform.scale = sc;
+      } else if (ch.property === 'rotation') {
+        const rot = evaluateScalarTrack(ch.keyframes, localTimeMs);
+        if (rot !== undefined) state.transform.rotationDeg = rot;
+      } else if (ch.property === 'width') {
+        const w = evaluateScalarTrack(ch.keyframes, localTimeMs);
+        if (w !== undefined) state.transform.size = { ...state.transform.size, width: Math.max(16, w) };
+      } else if (ch.property === 'height') {
+        const h = evaluateScalarTrack(ch.keyframes, localTimeMs);
+        if (h !== undefined) state.transform.size = { ...state.transform.size, height: Math.max(16, h) };
+      } else if (ch.property === 'opacity') {
+        const op = evaluateScalarTrack(ch.keyframes, localTimeMs);
+        if (op !== undefined) state.opacity = Math.max(0, Math.min(1, op));
+      } else if (ch.property === 'cornerRadius') {
+        const cr = evaluateScalarTrack(ch.keyframes, localTimeMs);
+        if (cr !== undefined) state.overrideCornerRadius = Math.max(0, cr);
+      } else if (ch.property === 'fill') {
+        const fill = evaluatePaintTrack(ch.keyframes, localTimeMs);
+        if (fill) state.overrideColor = fill.color;
+      } else if (ch.property === 'stroke') {
+        const st = evaluatePaintTrack(ch.keyframes, localTimeMs);
+        if (st) {
+          state.overrideStrokeColor = st.color;
+          if (st.width !== undefined) state.overrideStrokeWidth = st.width;
+        }
+      }
+    }
+  }
+
+  // 2. Apply scheduled actions in deterministic order
+  for (const aid of scene.scheduledActionOrder) {
+    const action = doc.actions[aid];
+    if (!action || !action.enabled || action.target.kind !== 'object') continue;
+    if (action.name.startsWith('Property:')) continue;
     const objId = action.target.objectId;
     const state = result[objId];
     const obj = doc.objects[objId];

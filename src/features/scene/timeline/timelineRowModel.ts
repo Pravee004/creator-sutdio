@@ -1,0 +1,308 @@
+import type {
+  Action,
+  ActionId,
+  ActivityId,
+  AssetId,
+  ClipId,
+  Easing,
+  KeyframeId,
+  Ms,
+  ObjectId,
+  ProjectDocument,
+  RuleId,
+  SceneId,
+  TrackId,
+} from '../../../domain/models';
+import { EFFECT_LABELS, getObjectEffects } from '../../../engines/effectRegistry';
+import { getObjectLocalActions } from '../../../engines/timeline';
+
+export interface TimelineKeyMarker {
+  actionId: ActionId;
+  property: string;
+  keyId: KeyframeId;
+  timeMs: Ms;
+  sceneTimeMs: Ms;
+  value: number | string;
+  easingToNext: Easing;
+  outOfRange: boolean;
+}
+
+export interface TimelinePropertyChildRow {
+  id: string;
+  kind: 'property';
+  ownerId: ObjectId;
+  property: string;
+  label: string;
+  keyframes: TimelineKeyMarker[];
+}
+
+export interface TimelinePresetChildRow {
+  id: string;
+  kind: 'preset';
+  ownerId: ObjectId;
+  actionId: ActionId;
+  action: Action;
+  label: string;
+  startSceneMs: Ms;
+  endSceneMs: Ms;
+  clipStartMs: Ms;
+  clipEndMs: Ms;
+  enabled: boolean;
+}
+
+export interface TimelineInteractionChildRow {
+  id: string;
+  kind: 'interaction';
+  ownerId: ObjectId;
+  ruleId: RuleId;
+  label: string;
+}
+
+export type TimelineChildRow =
+  | TimelinePropertyChildRow
+  | TimelinePresetChildRow
+  | TimelineInteractionChildRow;
+
+export interface TimelineLayerRow {
+  id: string;
+  kind: 'layer';
+  objectId: ObjectId;
+  clipId: ClipId;
+  trackId: TrackId;
+  label: string;
+  startMs: Ms;
+  endMs: Ms;
+  locked: boolean;
+  hidden: boolean;
+  expanded: boolean;
+  summaryKeySceneTimes: Ms[];
+  children: TimelineChildRow[];
+}
+
+export interface TimelineAudioRow {
+  id: string;
+  kind: 'audio';
+  clipId: ClipId;
+  trackId: TrackId;
+  assetId: AssetId;
+  label: string;
+  startMs: Ms;
+  endMs: Ms;
+  locked: boolean;
+  muted: boolean;
+}
+
+export interface TimelineActivityRow {
+  id: string;
+  kind: 'activity';
+  activityId: ActivityId;
+  clipId: ClipId;
+  trackId: TrackId;
+  label: string;
+  startMs: Ms;
+  endMs: Ms;
+  blocking: boolean;
+}
+
+export type TimelineRootRow = TimelineLayerRow | TimelineAudioRow | TimelineActivityRow;
+
+const PROPERTY_DISPLAY_NAMES: Record<string, string> = {
+  position: 'Position',
+  scale: 'Scale',
+  rotation: 'Rotation',
+  width: 'Width',
+  height: 'Height',
+  opacity: 'Opacity',
+  cornerRadius: 'Corner radius',
+  fill: 'Fill',
+  stroke: 'Stroke',
+  pose: 'Pose',
+  x: 'X',
+  y: 'Y',
+  scaleX: 'Scale X',
+  scaleY: 'Scale Y',
+};
+
+function resolvePropertyLabel(
+  property: string,
+  objEffects: ReturnType<typeof getObjectEffects>
+): string {
+  if (PROPERTY_DISPLAY_NAMES[property]) return PROPERTY_DISPLAY_NAMES[property]!;
+  if (property.startsWith('effect:')) {
+    const effId = property.slice('effect:'.length);
+    const eff = objEffects.find((e) => e.id === effId);
+    if (!eff) return 'Effect';
+    const sameKind = objEffects.filter((e) => e.kind === eff.kind);
+    const baseLabel = EFFECT_LABELS[eff.kind];
+    if (sameKind.length > 1) {
+      const idx = sameKind.findIndex((e) => e.id === eff.id) + 1;
+      return `${baseLabel} #${idx}`;
+    }
+    return baseLabel;
+  }
+  return property;
+}
+
+/**
+ * Derives the dynamic layer-based timeline hierarchy from existing scene tracks,
+ * clips, actions, keyframe channels, audio, and interactions without modifying persisted data.
+ */
+export function buildTimelineRows(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  expandedLayerIds: Record<string, boolean>
+): TimelineRootRow[] {
+  const scene = doc.scenes[sceneId];
+  if (!scene) return [];
+
+  const rootRows: TimelineRootRow[] = [];
+  const sceneRules = Object.values(doc.rules).filter((r) => r && r.sceneId === sceneId);
+
+  for (const tid of scene.trackOrder) {
+    const trk = doc.tracks[tid];
+    if (!trk) continue;
+
+    for (const cid of trk.clipOrder) {
+      const clip = doc.clips[cid];
+      if (!clip) continue;
+
+      if (clip.kind === 'visual') {
+        const obj = doc.objects[clip.objectId];
+        if (!obj) continue;
+
+        const objEffects = getObjectEffects(obj);
+        const localActions = getObjectLocalActions(doc, sceneId, obj.id);
+        const propMap = new Map<string, TimelinePropertyChildRow>();
+        const presetRows: TimelinePresetChildRow[] = [];
+        const summaryTimeSet = new Set<Ms>();
+
+        for (const action of localActions) {
+          // Collect keyframe property rows from channelTracks
+          for (const ch of action.channelTracks) {
+            if (ch.keyframes.length === 0) continue;
+            let row = propMap.get(ch.property);
+            if (!row) {
+              row = {
+                id: `row_prop_${obj.id}_${ch.property}`,
+                kind: 'property',
+                ownerId: obj.id,
+                property: ch.property,
+                label: resolvePropertyLabel(ch.property, objEffects),
+                keyframes: [],
+              };
+              propMap.set(ch.property, row);
+            }
+            for (const key of ch.keyframes) {
+              const sceneTimeMs = clip.range.startMs + key.timeMs;
+              summaryTimeSet.add(sceneTimeMs);
+              row.keyframes.push({
+                actionId: action.id,
+                property: ch.property,
+                keyId: key.id,
+                timeMs: key.timeMs,
+                sceneTimeMs,
+                value: key.value,
+                easingToNext: key.easingToNext,
+                outOfRange: sceneTimeMs > clip.range.endMs,
+              });
+            }
+          }
+
+          // Collect preset animation interval rows (excluding pure keyframe container actions)
+          const isPureKeyframeContainer =
+            action.name.startsWith('Property:') ||
+            action.name.startsWith('Effect:') ||
+            (action.category === 'appearance' &&
+              action.spec.type === 'changePose' &&
+              action.channelTracks.some((c) => c.property === 'pose'));
+
+          if (!isPureKeyframeContainer && action.schedule.timing.kind === 'range') {
+            const { startMs, endMs } = action.schedule.timing.range;
+            presetRows.push({
+              id: `row_preset_${action.id}`,
+              kind: 'preset',
+              ownerId: obj.id,
+              actionId: action.id,
+              action,
+              label: action.name,
+              startSceneMs: clip.range.startMs + startMs,
+              endSceneMs: clip.range.startMs + endMs,
+              clipStartMs: clip.range.startMs,
+              clipEndMs: clip.range.endMs,
+              enabled: action.enabled,
+            });
+          }
+        }
+
+        for (const propRow of propMap.values()) {
+          propRow.keyframes.sort((a, b) => a.sceneTimeMs - b.sceneTimeMs);
+        }
+
+        const interactionRows: TimelineInteractionChildRow[] = [];
+        for (const rule of sceneRules) {
+          if (rule && rule.trigger.kind === 'objectTapped' && rule.trigger.objectId === obj.id) {
+            interactionRows.push({
+              id: `row_int_${rule.id}`,
+              kind: 'interaction',
+              ownerId: obj.id,
+              ruleId: rule.id,
+              label: `On tap · ${rule.name}`,
+            });
+          }
+        }
+
+        const children: TimelineChildRow[] = [
+          ...Array.from(propMap.values()),
+          ...presetRows,
+          ...interactionRows,
+        ];
+
+        rootRows.push({
+          id: `row_layer_${obj.id}`,
+          kind: 'layer',
+          objectId: obj.id,
+          clipId: clip.id,
+          trackId: trk.id,
+          label: obj.name,
+          startMs: clip.range.startMs,
+          endMs: clip.range.endMs,
+          locked: obj.editorLocked || trk.editorLocked,
+          hidden: obj.editorHidden || trk.editorHidden,
+          expanded: Boolean(expandedLayerIds[obj.id]) && children.length > 0,
+          summaryKeySceneTimes: Array.from(summaryTimeSet).sort((a, b) => a - b),
+          children,
+        });
+      } else if (clip.kind === 'audio') {
+        const asset = doc.assets[clip.assetId];
+        rootRows.push({
+          id: `row_audio_${clip.id}`,
+          kind: 'audio',
+          clipId: clip.id,
+          trackId: trk.id,
+          assetId: clip.assetId,
+          label: asset?.name ?? 'Audio',
+          startMs: clip.range.startMs,
+          endMs: clip.range.endMs,
+          locked: trk.editorLocked,
+          muted: Boolean(trk.audio?.muted || clip.settings.muted),
+        });
+      } else if (clip.kind === 'interactive') {
+        const activity = doc.activities[clip.activityId];
+        if (!activity) continue;
+        rootRows.push({
+          id: `row_activity_${activity.id}`,
+          kind: 'activity',
+          activityId: activity.id,
+          clipId: clip.id,
+          trackId: trk.id,
+          label: activity.name,
+          startMs: clip.range.startMs,
+          endMs: clip.range.endMs,
+          blocking: activity.activation === 'blocking',
+        });
+      }
+    }
+  }
+
+  return rootRows;
+}

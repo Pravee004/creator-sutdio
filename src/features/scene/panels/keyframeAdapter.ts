@@ -221,7 +221,8 @@ export function commitOpacityValue(
   obj: SceneObject,
   playheadMs: Ms,
   opacity01: number,
-  dispatch: (cmd: EditorCommand, label?: string) => void
+  dispatch: (cmd: EditorCommand, label?: string) => void,
+  autoKeyframe = false
 ): void {
   const clamped = Math.max(0, Math.min(1, opacity01));
   const ctx = getOpacityKeyframeContext(doc, sceneId, obj, playheadMs);
@@ -243,6 +244,69 @@ export function commitOpacityValue(
         },
       },
       'Update opacity keyframe'
+    );
+    return;
+  }
+
+  if (autoKeyframe && ctx.inClipBounds && !obj.editorLocked) {
+    const clip = getObjectClip(doc, obj.id);
+    const clipDuration = clip ? Math.max(200, clip.range.endMs - clip.range.startMs) : 2000;
+    const keys: Keyframe<number | string>[] = [];
+    if ((!ctx.channel || ctx.channel.keyframes.length === 0) && ctx.localTimeMs > 0) {
+      keys.push({
+        id: createId<'keyframe'>('key'),
+        timeMs: 0,
+        value: ctx.evaluatedOpacity,
+        easingToNext: 'easeInOut',
+      });
+    }
+    keys.push({
+      id: createId<'keyframe'>('key'),
+      timeMs: ctx.localTimeMs,
+      value: clamped,
+      easingToNext: 'easeInOut',
+    });
+
+    if (!ctx.action) {
+      dispatch(
+        {
+          type: 'addAction',
+          action: {
+            id: createId<'action'>('actn'),
+            sceneId,
+            name: 'Opacity',
+            enabled: true,
+            target: { kind: 'object', objectId: obj.id },
+            schedule: {
+              kind: 'objectTime',
+              ownerObjectId: obj.id,
+              timing: { kind: 'range', range: { startMs: 0, endMs: clipDuration }, easing: 'easeInOut' },
+            },
+            channelTracks: [{ id: createId('channel'), property: 'opacity', keyframes: keys }],
+            endBehavior: 'hold',
+            category: 'appearance',
+            spec: { type: 'changeOpacity', opacity: clamped, transition: { kind: 'fade' } },
+          },
+        },
+        'Auto-key opacity'
+      );
+      return;
+    }
+
+    const merged = [...(ctx.channel?.keyframes ?? []), ...keys].sort((a, b) => a.timeMs - b.timeMs);
+    const nextChannel: AnimationChannel = {
+      id: ctx.channel?.id ?? createId('channel'),
+      property: 'opacity',
+      keyframes: merged,
+    };
+    const others = ctx.action.channelTracks.filter((c) => c !== ctx.channel);
+    dispatch(
+      {
+        type: 'replaceAction',
+        actionId: ctx.action.id,
+        next: { ...ctx.action, channelTracks: [...others, nextChannel] },
+      },
+      'Auto-key opacity'
     );
     return;
   }
@@ -497,7 +561,8 @@ export function commitPoseSelection(
   obj: SceneObject,
   playheadMs: Ms,
   poseId: PoseId,
-  dispatch: (cmd: EditorCommand, label?: string) => void
+  dispatch: (cmd: EditorCommand, label?: string) => void,
+  autoKeyframe = false
 ): void {
   if (obj.kind !== 'character') return;
   const ctx = getPoseKeyframeContext(doc, sceneId, obj, playheadMs);
@@ -519,6 +584,73 @@ export function commitPoseSelection(
         },
       },
       'Update pose keyframe'
+    );
+    return;
+  }
+
+  if (autoKeyframe && ctx.inClipBounds && !obj.editorLocked && ctx.evaluatedPoseId) {
+    const clip = getObjectClip(doc, obj.id);
+    const clipDuration = clip ? Math.max(200, clip.range.endMs - clip.range.startMs) : 5000;
+    const keys: Keyframe<number | string>[] = [];
+    if ((!ctx.channel || ctx.channel.keyframes.length === 0) && ctx.localTimeMs > 0) {
+      keys.push({
+        id: createId<'keyframe'>('key'),
+        timeMs: 0,
+        value: ctx.evaluatedPoseId,
+        easingToNext: 'hold',
+      });
+    }
+    keys.push({
+      id: createId<'keyframe'>('key'),
+      timeMs: ctx.localTimeMs,
+      value: poseId,
+      easingToNext: 'hold',
+    });
+
+    if (!ctx.action) {
+      dispatch(
+        {
+          type: 'addAction',
+          action: {
+            id: createId<'action'>('actn'),
+            sceneId,
+            name: 'Pose',
+            enabled: true,
+            target: { kind: 'object', objectId: obj.id },
+            schedule: {
+              kind: 'objectTime',
+              ownerObjectId: obj.id,
+              timing: {
+                kind: 'range',
+                range: { startMs: 0, endMs: Math.max(clipDuration, ctx.localTimeMs + 100) },
+                easing: 'hold',
+              },
+            },
+            channelTracks: [{ id: createId('channel'), property: 'pose', keyframes: keys }],
+            endBehavior: 'hold',
+            category: 'appearance',
+            spec: { type: 'changePose', poseId, transition: { kind: 'instant' } },
+          },
+        },
+        'Auto-key pose'
+      );
+      return;
+    }
+
+    const merged = [...(ctx.channel?.keyframes ?? []), ...keys].sort((a, b) => a.timeMs - b.timeMs);
+    const nextChannel: AnimationChannel = {
+      id: ctx.channel?.id ?? createId('channel'),
+      property: 'pose',
+      keyframes: merged,
+    };
+    const others = ctx.action.channelTracks.filter((c) => c !== ctx.channel);
+    dispatch(
+      {
+        type: 'replaceAction',
+        actionId: ctx.action.id,
+        next: { ...ctx.action, channelTracks: [...others, nextChannel] },
+      },
+      'Auto-key pose'
     );
     return;
   }

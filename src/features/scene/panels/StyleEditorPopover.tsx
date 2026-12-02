@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
+import { Spline } from 'lucide-react';
 import type {
   Action,
   BasicAnimationMode,
@@ -11,9 +12,11 @@ import type {
   TextOrder,
 } from '../../../domain/models';
 import { PRESET_BY_ID } from '../../../engines/animationRegistry';
+import { getEasingLabel } from '../../../engines/easing';
 import { PropertyPopover } from '../../../components/ui/PropertyPopover';
 import { NumericScrubInput } from '../../../components/ui/NumericScrubInput';
 import { SegmentedControl } from '../../../components/ui/SegmentedControl';
+import { EasingEditorPopover } from './EasingEditorPopover';
 import './StyleEditorPopover.scss';
 
 export interface StyleEditorPopoverProps {
@@ -24,13 +27,6 @@ export interface StyleEditorPopoverProps {
   onUpdate: (next: Extract<Action, { category: 'style' }>) => void;
 }
 
-const EASING_OPTIONS: { value: Easing; label: string }[] = [
-  { value: 'linear', label: 'Linear' },
-  { value: 'easeIn', label: 'Ease in' },
-  { value: 'easeOut', label: 'Ease out' },
-  { value: 'easeInOut', label: 'Ease in out' },
-];
-
 export const StyleEditorPopover: React.FC<StyleEditorPopoverProps> = ({
   open,
   anchorEl,
@@ -38,6 +34,8 @@ export const StyleEditorPopover: React.FC<StyleEditorPopoverProps> = ({
   onClose,
   onUpdate,
 }) => {
+  const [easingOpen, setEasingOpen] = useState(false);
+  const easingBtnRef = useRef<HTMLButtonElement | null>(null);
   const { spec } = action;
   const timing = action.schedule.timing;
   const startSec = (timing.kind === 'range' ? timing.range.startMs : timing.atMs) / 1000;
@@ -508,19 +506,36 @@ export const StyleEditorPopover: React.FC<StyleEditorPopoverProps> = ({
 
         <div className="style-editor__row">
           <span className="style-editor__label">Easing</span>
-          <select
-            className="style-editor__select"
-            aria-label="Animation easing"
-            value={currentEasing}
-            onChange={(e) => updateEasing(e.target.value as Easing)}
+          <button
+            ref={easingBtnRef}
+            type="button"
+            className="style-editor__easing-btn"
+            aria-label="Edit animation easing"
+            onClick={() => setEasingOpen((v) => !v)}
           >
-            {EASING_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            <Spline size={13} />
+            <span>{getEasingLabel(currentEasing)}</span>
+          </button>
         </div>
+
+        <EasingEditorPopover
+          open={easingOpen && open}
+          anchorEl={easingBtnRef.current}
+          value={currentEasing}
+          durationSeconds={Math.max(0.05, endSec - startSec)}
+          previewTarget={
+            timing.kind === 'range' && action.target.kind === 'object'
+              ? {
+                  objectId: action.target.objectId,
+                  startMs: timing.range.startMs,
+                  endMs: timing.range.endMs,
+                  actionId: action.id,
+                }
+              : undefined
+          }
+          onClose={() => setEasingOpen(false)}
+          onChange={updateEasing}
+        />
 
         <div className="style-editor__timing-note tabular-nums">
           <span>Timeline</span>

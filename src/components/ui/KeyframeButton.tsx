@@ -2,7 +2,7 @@ import React from 'react';
 import { Diamond } from 'lucide-react';
 import './KeyframeButton.scss';
 
-export type KeyframeState = 'hollow' | 'track' | 'active' | 'unavailable';
+export type KeyframeState = 'hollow' | 'track' | 'active' | 'mixed' | 'unavailable';
 
 export interface KeyframeButtonProps {
   state: KeyframeState;

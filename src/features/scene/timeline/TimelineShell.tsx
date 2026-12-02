@@ -1,28 +1,64 @@
-import { ObjectActionClip } from './ObjectActionClip';
-import { AudioWaveform } from '../../../components/render/AudioWaveform';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   ChevronUp,
+  Circle,
+  ClipboardPaste,
+  Copy,
   Eye,
   EyeOff,
+  Flag,
+  Layers,
   Lock,
+  Magnet,
+  Maximize2,
+  Music,
   Pause,
   Play,
-  Plus,
+  Repeat,
+  SkipBack,
+  SkipForward,
+  Sparkles,
+  Trash2,
   Unlock,
   Volume2,
   VolumeX,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { Clip, Ms, Track } from '../../../domain/models';
+import type { Easing, KeyframeId, Ms } from '../../../domain/models';
 import { useProjectStore } from '../../../application/projectStore';
 import { useEditorStore } from '../../../application/editorStore';
-import { getEffectiveSceneDuration, getObjectClip, getObjectLocalActions } from '../../../engines/timeline';
+import { getEffectiveSceneDuration, getObjectClip } from '../../../engines/timeline';
+import { getEasingLabel } from '../../../engines/easing';
 import { getRulesForActivity } from '../../../engines/events';
+import { EasingEditorPopover } from '../panels/EasingEditorPopover';
+import { AudioWaveform } from '../../../components/render/AudioWaveform';
+import {
+  copySelectedKeyframes,
+  deleteSelectedKeyframes,
+  moveKeyframeByDelta,
+  nextKeyTime,
+  pasteKeyframesAtPlayhead,
+  previousKeyTime,
+} from './keyframeCommands';
+import {
+  buildTimelineRows,
+  type TimelineActivityRow,
+  type TimelineAudioRow,
+  type TimelineChildRow,
+  type TimelineLayerRow,
+  type TimelinePresetChildRow,
+  type TimelineRootRow,
+} from './timelineRowModel';
 import './TimelineShell.scss';
+
+type FlatDisplayRow =
+  | { kind: 'root'; row: TimelineRootRow }
+  | { kind: 'child'; row: TimelineChildRow };
 
 export const TimelineShell: React.FC = () => {
   const doc = useProjectStore((s) => s.document);
@@ -32,33 +68,116 @@ export const TimelineShell: React.FC = () => {
   const selectedObjectIds = useEditorStore((s) => s.selectedObjectIds);
   const selectedActivityId = useEditorStore((s) => s.selectedActivityId);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const selectedActionId = useEditorStore((s) => s.selectedActionId);
   const selectedInteractionState = useEditorStore((s) => s.selectedInteractionState);
-  const timeline = useEditorStore((s) => s.timeline);
   const timelineCollapsed = useEditorStore((s) => s.timelineCollapsed);
+  const expandedLayerIds = useEditorStore((s) => s.expandedLayerIds);
+  const timelineLoop = useEditorStore((s) => s.timelineLoop);
+  const timelineSnap = useEditorStore((s) => s.timelineSnap);
   const playheadMs = useEditorStore((s) => s.playheadMs);
   const preferences = useEditorStore((s) => s.preferences);
+  const autoKeyframe = useEditorStore((s) => s.autoKeyframe);
+  const selectedKeys = useEditorStore((s) => s.selectedKeys);
+  const copiedKeys = useEditorStore((s) => s.copiedKeys);
 
   const selectObjects = useEditorStore((s) => s.selectObjects);
   const selectActivity = useEditorStore((s) => s.selectActivity);
   const selectClip = useEditorStore((s) => s.selectClip);
+  const selectAction = useEditorStore((s) => s.selectAction);
   const setInteractionState = useEditorStore((s) => s.setInteractionState);
-  const openObjectTimeline = useEditorStore((s) => s.openObjectTimeline);
-  const closeObjectTimeline = useEditorStore((s) => s.closeObjectTimeline);
   const toggleTimelineCollapsed = useEditorStore((s) => s.toggleTimelineCollapsed);
+  const toggleLayerExpanded = useEditorStore((s) => s.toggleLayerExpanded);
+  const setTimelineLoop = useEditorStore((s) => s.setTimelineLoop);
+  const setTimelineSnap = useEditorStore((s) => s.setTimelineSnap);
   const setPlayheadMs = useEditorStore((s) => s.setPlayheadMs);
   const updatePreferences = useEditorStore((s) => s.updatePreferences);
+  const setAutoKeyframe = useEditorStore((s) => s.setAutoKeyframe);
+  const setSelectedKeys = useEditorStore((s) => s.setSelectedKeys);
+  const toggleKeySelection = useEditorStore((s) => s.toggleKeySelection);
+  const setCopiedKeys = useEditorStore((s) => s.setCopiedKeys);
 
   const [isScrubPlaying, setIsScrubPlaying] = useState(false);
-  const [dragOffset, setDragOffset] = useState<{ clipId: string; startMs: Ms; endMs: Ms } | null>(null);
+  const [dragClip, setDragClip] = useState<{ clipId: string; startMs: Ms; endMs: Ms } | null>(null);
+  const [dragPreset, setDragPreset] = useState<{ actionId: string; startSceneMs: Ms; endSceneMs: Ms } | null>(null);
+  const [dragKey, setDragKey] = useState<{ keyId: KeyframeId; deltaMs: number } | null>(null);
+  const [snapGuideMs, setSnapGuideMs] = useState<Ms | null>(null);
+  const [easingOpen, setEasingOpen] = useState(false);
+  const easingBtnRef = useRef<HTMLButtonElement | null>(null);
+
   const headersRef = useRef<HTMLDivElement>(null);
   const tracksAreaRef = useRef<HTMLDivElement>(null);
 
+  const selectedSegment = useMemo(() => {
+    if (!doc || selectedKeys.length !== 1) return null;
+    const ref = selectedKeys[0]!;
+    const act = doc.actions[ref.actionId];
+    if (!act) return null;
+    const ch = act.channelTracks.find((c) => c.property === ref.property);
+    if (!ch) return null;
+    const sorted = ch.keyframes.slice().sort((a, b) => a.timeMs - b.timeMs);
+    const idx = sorted.findIndex((k) => k.id === ref.keyId);
+    if (idx < 0 || idx >= sorted.length - 1) return null;
+    const left = sorted[idx]!;
+    const right = sorted[idx + 1]!;
+    const targetObjId = act.target.kind === 'object' ? act.target.objectId : undefined;
+    const clip = targetObjId ? getObjectClip(doc, targetObjId) : undefined;
+    const clipStart = clip?.range.startMs ?? 0;
+    return {
+      action: act,
+      channel: ch,
+      left,
+      right,
+      targetObjId,
+      clipStart,
+      isPose: ch.property === 'pose',
+    };
+  }, [doc, selectedKeys]);
+
+  const updateSelectedSegmentEasing = (nextEasing: Easing) => {
+    if (!selectedSegment) return;
+    const { action: act, channel, left } = selectedSegment;
+    dispatch(
+      {
+        type: 'replaceAction',
+        actionId: act.id,
+        next: {
+          ...act,
+          channelTracks: act.channelTracks.map((c) =>
+            c === channel
+              ? {
+                  ...c,
+                  keyframes: c.keyframes.map((k) =>
+                    k.id === left.id ? { ...k, easingToNext: nextEasing } : k
+                  ),
+                }
+              : c
+          ),
+        },
+      },
+      'Change keyframe easing'
+    );
+  };
+
   const durationMs = doc && activeSceneId ? getEffectiveSceneDuration(doc, activeSceneId) : 5000;
-  const clipRange = doc && timeline.kind === 'object' ? getObjectClip(doc, timeline.objectId)?.range : undefined;
-  const originMs = clipRange?.startMs ?? 0;
-  const limitMs = clipRange?.endMs ?? durationMs;
-  const rulerDurationMs = Math.max(0, limitMs - originMs);
   const pxPerMs = preferences.timelineZoom || 0.12;
+
+  const rootRows = useMemo(
+    () => (doc && activeSceneId ? buildTimelineRows(doc, activeSceneId, expandedLayerIds) : []),
+    [doc, activeSceneId, expandedLayerIds]
+  );
+
+  const flatRows: FlatDisplayRow[] = useMemo(() => {
+    const out: FlatDisplayRow[] = [];
+    for (const root of rootRows) {
+      out.push({ kind: 'root', row: root });
+      if (root.kind === 'layer' && root.expanded) {
+        for (const child of root.children) {
+          out.push({ kind: 'child', row: child });
+        }
+      }
+    }
+    return out;
+  }, [rootRows]);
 
   useEffect(() => {
     if (!isScrubPlaying) return;
@@ -68,10 +187,15 @@ export const TimelineShell: React.FC = () => {
       const dt = now - last;
       last = now;
       const cur = useEditorStore.getState().playheadMs;
-      const next = Math.max(originMs, cur) + dt;
-      if (next >= limitMs) {
-        setPlayheadMs(originMs);
-        setIsScrubPlaying(false);
+      const next = cur + dt;
+      if (next >= durationMs) {
+        if (timelineLoop) {
+          setPlayheadMs(0);
+          rafId = requestAnimationFrame(tick);
+        } else {
+          setPlayheadMs(0);
+          setIsScrubPlaying(false);
+        }
         return;
       }
       setPlayheadMs(next);
@@ -79,37 +203,30 @@ export const TimelineShell: React.FC = () => {
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isScrubPlaying, originMs, limitMs, setPlayheadMs]);
+  }, [isScrubPlaying, durationMs, timelineLoop, setPlayheadMs]);
 
   if (!doc || !activeSceneId || !doc.scenes[activeSceneId]) return null;
-  const scene = doc.scenes[activeSceneId]!;
 
-  const rows = new Map<string, number>();
-  const trackHeights = new Map<string, number>();
-  for (const tid of scene.trackOrder) {
-    const ends: number[] = [];
-    const clips = (doc.tracks[tid]?.clipOrder ?? []).map(id => doc.clips[id])
-      .filter((clip): clip is Clip => Boolean(clip))
-      .sort((a, b) => a.range.startMs - b.range.startMs);
-    for (const clip of clips) {
-      const available = ends.findIndex(end => end <= clip.range.startMs);
-      const row = available < 0 ? ends.length : available;
-      rows.set(clip.id, row);
-      ends[row] = Math.max(clip.range.endMs, clip.range.startMs + 24 / pxPerMs);
+  const snapTime = (rawMs: Ms): Ms => {
+    const clamped = Math.max(0, Math.round(rawMs));
+    if (!timelineSnap) return clamped;
+    const grid = 50;
+    const snappedGrid = Math.round(clamped / grid) * grid;
+    if (Math.abs(clamped - playheadMs) * pxPerMs < 6) {
+      setSnapGuideMs(playheadMs);
+      return playheadMs;
     }
-    trackHeights.set(tid, Math.max(32, ends.length * 22 + 6));
-  }
-
-  const formatTimecode = (ms: Ms) => {
-    const totalSec = ms / 1000;
-    return `${totalSec.toFixed(2)}s`;
+    setSnapGuideMs(snappedGrid);
+    return snappedGrid;
   };
+
+  const formatTimecode = (ms: Ms) => `${(ms / 1000).toFixed(2)}s`;
 
   const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const updateFromClient = (clientX: number) => {
       const x = Math.max(0, clientX - rect.left);
-      const ms = originMs + Math.min(rulerDurationMs, Math.round(x / pxPerMs));
+      const ms = Math.min(durationMs, Math.round(x / pxPerMs));
       setPlayheadMs(ms);
     };
     updateFromClient(e.clientX);
@@ -122,62 +239,110 @@ export const TimelineShell: React.FC = () => {
     window.addEventListener('pointerup', onUp);
   };
 
-  const handleClipPointerDown = (clip: Clip, trk: Track, e: React.PointerEvent) => {
+  const startClipDrag = (
+    clipId: string,
+    origStart: Ms,
+    origEnd: Ms,
+    locked: boolean,
+    resize: boolean,
+    e: React.PointerEvent
+  ) => {
     e.stopPropagation();
-    selectClip(clip.id);
-    if (clip.kind === 'visual') selectObjects([clip.objectId]);
-    else if (clip.kind === 'interactive') selectActivity(clip.activityId);
-
-    if (clip.kind === 'audio') {
-      selectObjects([]); selectActivity(null); useEditorStore.getState().setLeftPanel('properties');
-    }
-    if (trk.editorLocked) return;
-
+    if (locked) return;
     const startX = e.clientX;
-    const origStart = clip.range.startMs;
-    const origEnd = clip.range.endMs;
     let moved = false;
     let finalStart = origStart;
+    let finalEnd = origEnd;
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
       if (Math.abs(dx) > 3) moved = true;
-      const deltaMs = Math.round(dx / pxPerMs / 50) * 50; // 50ms snap
-      const nextStart = Math.max(0, origStart + deltaMs);
-      finalStart = nextStart;
-      setDragOffset({ clipId: clip.id, startMs: nextStart, endMs: nextStart + (origEnd - origStart) });
+      const delta = Math.round(dx / pxPerMs);
+      if (resize) {
+        finalEnd = Math.max(origStart + 100, snapTime(origEnd + delta));
+        setDragClip({ clipId, startMs: origStart, endMs: finalEnd });
+      } else {
+        finalStart = Math.max(0, snapTime(origStart + delta));
+        finalEnd = finalStart + (origEnd - origStart);
+        setDragClip({ clipId, startMs: finalStart, endMs: finalEnd });
+      }
     };
 
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      if (moved && finalStart !== origStart) dispatch({ type: 'moveClip', clipId: clip.id, startMs: finalStart });
-      setDragOffset(null);
+      setSnapGuideMs(null);
+      setDragClip(null);
+      if (!moved) return;
+      if (resize && finalEnd !== origEnd) {
+        dispatch({ type: 'trimClip', clipId: clipId as never, range: { startMs: origStart, endMs: finalEnd } });
+      } else if (!resize && finalStart !== origStart) {
+        dispatch({ type: 'moveClip', clipId: clipId as never, startMs: finalStart });
+      }
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
 
-  const handleClipTrimPointerDown = (clip: Clip, trk: Track, e: React.PointerEvent) => {
+  const startPresetDrag = (
+    row: TimelinePresetChildRow,
+    resize: boolean,
+    e: React.PointerEvent
+  ) => {
     e.stopPropagation();
-    if (trk.editorLocked) return;
-    const startX = e.clientX;
-    const origEnd = clip.range.endMs;
+    selectAction(row.actionId);
+    const timing = row.action.schedule.timing;
+    if (timing.kind !== 'range') return;
 
-    let finalEnd = origEnd;
+    const startX = e.clientX;
+    const origLocalStart = timing.range.startMs;
+    const origLocalEnd = timing.range.endMs;
+    const maxLocalEnd = Math.max(origLocalEnd, row.clipEndMs - row.clipStartMs);
+    let moved = false;
+    let finalStart = origLocalStart;
+    let finalEnd = origLocalEnd;
+
     const onMove = (ev: PointerEvent) => {
-      const deltaMs = Math.round((ev.clientX - startX) / pxPerMs / 50) * 50;
-      const nextEnd = Math.max(clip.range.startMs + 100, origEnd + deltaMs);
-      finalEnd = nextEnd;
-      setDragOffset({ clipId: clip.id, startMs: clip.range.startMs, endMs: nextEnd });
+      const dx = ev.clientX - startX;
+      if (Math.abs(dx) > 3) moved = true;
+      const delta = Math.round(dx / pxPerMs);
+      if (resize) {
+        finalEnd = Math.min(maxLocalEnd, Math.max(origLocalStart + 50, snapTime(origLocalEnd + delta)));
+        setDragPreset({
+          actionId: row.actionId,
+          startSceneMs: row.clipStartMs + origLocalStart,
+          endSceneMs: row.clipStartMs + finalEnd,
+        });
+      } else {
+        const len = origLocalEnd - origLocalStart;
+        finalStart = Math.max(0, Math.min(maxLocalEnd - len, snapTime(origLocalStart + delta)));
+        finalEnd = finalStart + len;
+        setDragPreset({
+          actionId: row.actionId,
+          startSceneMs: row.clipStartMs + finalStart,
+          endSceneMs: row.clipStartMs + finalEnd,
+        });
+      }
     };
 
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      if (finalEnd !== origEnd) dispatch({ type: 'trimClip', clipId: clip.id, range: { startMs: clip.range.startMs, endMs: finalEnd } });
-      setDragOffset(null);
+      setSnapGuideMs(null);
+      setDragPreset(null);
+      if (!moved || (finalStart === origLocalStart && finalEnd === origLocalEnd)) return;
+      dispatch({
+        type: 'replaceAction',
+        actionId: row.actionId,
+        next: {
+          ...row.action,
+          schedule: {
+            ...row.action.schedule,
+            timing: { ...timing, range: { startMs: finalStart, endMs: finalEnd } },
+          },
+        },
+      });
     };
 
     window.addEventListener('pointermove', onMove);
@@ -187,12 +352,26 @@ export const TimelineShell: React.FC = () => {
   const selectedActivity = selectedActivityId ? doc.activities[selectedActivityId] : undefined;
   const activityRuleBuckets = selectedActivity ? getRulesForActivity(doc, selectedActivity.id) : null;
 
-  const totalWidthPx = Math.max(800, Math.round(rulerDurationMs * pxPerMs) + 120);
-  const secondTicks = Array.from({ length: Math.floor(rulerDurationMs / 1000) + 1 }, (_, i) => i * 1000);
+  const keyTargetObjectId = selectedObjectIds[0];
+  const prevKeyMs = keyTargetObjectId
+    ? previousKeyTime(doc, activeSceneId, keyTargetObjectId, playheadMs)
+    : undefined;
+  const nextKeyMs = keyTargetObjectId
+    ? nextKeyTime(doc, activeSceneId, keyTargetObjectId, playheadMs)
+    : undefined;
+
+  const totalWidthPx = Math.max(800, Math.round(durationMs * pxPerMs) + 120);
+  const secondTicks = Array.from({ length: Math.floor(durationMs / 1000) + 1 }, (_, i) => i * 1000);
+
+  const fitTimelineToWidth = () => {
+    const area = tracksAreaRef.current;
+    if (!area || durationMs <= 0) return;
+    const usable = Math.max(240, area.clientWidth - 48);
+    updatePreferences({ timelineZoom: Math.max(0.04, Math.min(0.4, usable / durationMs)) });
+  };
 
   return (
     <div className="cs-bottom-area">
-      {/* Contextual Interaction States Strip (only when an activity is selected) */}
       {selectedActivity && activityRuleBuckets && (
         <div className="cs-states-strip" role="region" aria-label="Interaction States">
           <span className="cs-states-strip__label">Interaction States:</span>
@@ -217,44 +396,34 @@ export const TimelineShell: React.FC = () => {
         </div>
       )}
 
-      {/* Timeline Shell */}
-      <div className={`cs-timeline ${timelineCollapsed ? 'cs-timeline--collapsed' : ''}`}>
+      <div
+        className={`cs-timeline ${timelineCollapsed ? 'cs-timeline--collapsed' : ''}`}
+        tabIndex={-1}
+        onKeyDown={(e) => {
+          if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+          const tag = (e.target as HTMLElement | null)?.tagName;
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+          if (selectedKeys.length === 0) return;
+          e.preventDefault();
+          deleteSelectedKeyframes(doc, selectedKeys, dispatch);
+          setSelectedKeys([]);
+        }}
+      >
         <div className="cs-timeline__toolbar">
           <div className="cs-timeline__left-tools">
-            {timeline.kind === 'object' ? (
-              <button type="button" className="cs-btn cs-btn--sm" onClick={closeObjectTimeline}>
-                <ChevronLeft size={14} />
-                <span>Scene Timeline / {doc.objects[timeline.objectId]?.name}</span>
-              </button>
-            ) : (
-              <>
-                <span className="cs-timeline__title">Scene Timeline</span>
-                <button
-                  type="button"
-                  className="cs-btn cs-btn--sm"
-                  onClick={() => dispatch({ type: 'addTrack', sceneId: activeSceneId, kind: 'visual' })}
-                >
-                  <Plus size={12} /> V
-                </button>
-                <button
-                  type="button"
-                  className="cs-btn cs-btn--sm"
-                  onClick={() => dispatch({ type: 'addTrack', sceneId: activeSceneId, kind: 'interactive' })}
-                >
-                  <Plus size={12} /> I
-                </button>
-                <button
-                  type="button"
-                  className="cs-btn cs-btn--sm"
-                  onClick={() => dispatch({ type: 'addTrack', sceneId: activeSceneId, kind: 'audio' })}
-                >
-                  <Plus size={12} /> A
-                </button>
-              </>
-            )}
+            <span className="cs-timeline__title">Motion Timeline</span>
           </div>
 
           <div className="cs-timeline__transport">
+            <button
+              type="button"
+              className="cs-tool-btn"
+              aria-label="Jump to start"
+              title="Jump to start"
+              onClick={() => setPlayheadMs(0)}
+            >
+              <SkipBack size={13} />
+            </button>
             <button
               type="button"
               className="cs-tool-btn"
@@ -263,9 +432,162 @@ export const TimelineShell: React.FC = () => {
             >
               {isScrubPlaying ? <Pause size={14} /> : <Play size={14} />}
             </button>
+            <button
+              type="button"
+              className="cs-tool-btn"
+              aria-label="Jump to end"
+              title="Jump to end"
+              onClick={() => setPlayheadMs(durationMs)}
+            >
+              <SkipForward size={13} />
+            </button>
             <span className="cs-timeline__timecode tabular-nums">
-              {formatTimecode(Math.min(rulerDurationMs, Math.max(0, playheadMs - originMs)))} / {formatTimecode(rulerDurationMs)}
+              {formatTimecode(playheadMs)} / {formatTimecode(durationMs)}
             </span>
+            <button
+              type="button"
+              className={`cs-tool-btn ${timelineLoop ? 'cs-tool-btn--active' : ''}`}
+              aria-label="Loop playback"
+              aria-pressed={timelineLoop}
+              title="Loop playback"
+              onClick={() => setTimelineLoop(!timelineLoop)}
+            >
+              <Repeat size={13} />
+            </button>
+            <button
+              type="button"
+              className={`cs-tool-btn ${autoKeyframe ? 'cs-timeline__record-btn--active' : ''}`}
+              aria-label={autoKeyframe ? 'Disable auto-keyframe recording' : 'Enable auto-keyframe recording'}
+              aria-pressed={autoKeyframe}
+              disabled={isScrubPlaying}
+              title={
+                isScrubPlaying
+                  ? 'Pause playback to toggle auto-keyframe'
+                  : autoKeyframe
+                    ? 'Auto-keyframe recording ON'
+                    : 'Auto-keyframe recording OFF'
+              }
+              onClick={() => setAutoKeyframe(!autoKeyframe)}
+            >
+              <Circle size={12} />
+            </button>
+            <button
+              type="button"
+              className={`cs-tool-btn ${timelineSnap ? 'cs-tool-btn--active' : ''}`}
+              aria-label="Toggle timeline snapping"
+              aria-pressed={timelineSnap}
+              title={timelineSnap ? 'Snapping ON' : 'Snapping OFF'}
+              onClick={() => setTimelineSnap(!timelineSnap)}
+            >
+              <Magnet size={13} />
+            </button>
+            <button
+              type="button"
+              className="cs-tool-btn"
+              aria-label="Previous keyframe"
+              disabled={prevKeyMs === undefined}
+              title="Previous keyframe"
+              onClick={() => {
+                if (prevKeyMs !== undefined) setPlayheadMs(prevKeyMs);
+              }}
+            >
+              <ChevronLeft size={13} />
+            </button>
+            <button
+              type="button"
+              className="cs-tool-btn"
+              aria-label="Next keyframe"
+              disabled={nextKeyMs === undefined}
+              title="Next keyframe"
+              onClick={() => {
+                if (nextKeyMs !== undefined) setPlayheadMs(nextKeyMs);
+              }}
+            >
+              <ChevronRight size={13} />
+            </button>
+            {selectedKeys.length > 0 && (
+              <>
+                {selectedSegment && (
+                  <>
+                    <button
+                      ref={easingBtnRef}
+                      type="button"
+                      className={`cs-tool-btn ${easingOpen ? 'cs-tool-btn--active' : ''}`}
+                      aria-label="Edit keyframe easing"
+                      title={`Outgoing easing: ${getEasingLabel(selectedSegment.left.easingToNext)}`}
+                      onClick={() => setEasingOpen((v) => !v)}
+                    >
+                      <Activity size={12} />
+                    </button>
+                    <EasingEditorPopover
+                      open={easingOpen}
+                      anchorEl={easingBtnRef.current}
+                      value={selectedSegment.isPose ? 'hold' : selectedSegment.left.easingToNext}
+                      disabledHoldOnly={selectedSegment.isPose}
+                      durationSeconds={Math.max(
+                        0.05,
+                        (selectedSegment.right.timeMs - selectedSegment.left.timeMs) / 1000
+                      )}
+                      previewTarget={
+                        selectedSegment.targetObjId
+                          ? {
+                              objectId: selectedSegment.targetObjId,
+                              startMs: selectedSegment.clipStart + selectedSegment.left.timeMs,
+                              endMs: selectedSegment.clipStart + selectedSegment.right.timeMs,
+                              actionId: selectedSegment.action.id,
+                              trackChannel: selectedSegment.channel.property,
+                              keyId: selectedSegment.left.id,
+                            }
+                          : undefined
+                      }
+                      onClose={() => setEasingOpen(false)}
+                      onChange={updateSelectedSegmentEasing}
+                    />
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="cs-tool-btn"
+                  aria-label="Copy selected keyframes"
+                  title="Copy selected keyframes"
+                  onClick={() => setCopiedKeys(copySelectedKeyframes(doc, selectedKeys))}
+                >
+                  <Copy size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="cs-tool-btn"
+                  aria-label="Delete selected keyframes"
+                  title="Delete selected keyframes"
+                  onClick={() => {
+                    deleteSelectedKeyframes(doc, selectedKeys, dispatch);
+                    setSelectedKeys([]);
+                  }}
+                >
+                  <Trash2 size={12} />
+                </button>
+              </>
+            )}
+            {copiedKeys.length > 0 && keyTargetObjectId && (
+              <button
+                type="button"
+                className="cs-tool-btn"
+                aria-label="Paste keyframes at playhead"
+                title="Paste keyframes at playhead"
+                onClick={() =>
+                  pasteKeyframesAtPlayhead(
+                    doc,
+                    activeSceneId,
+                    keyTargetObjectId,
+                    playheadMs,
+                    copiedKeys,
+                    dispatch
+                  )
+                }
+              >
+                <ClipboardPaste size={12} />
+              </button>
+            )}
           </div>
 
           <div className="cs-timeline__right-tools">
@@ -288,6 +610,15 @@ export const TimelineShell: React.FC = () => {
             <button
               type="button"
               className="cs-tool-btn"
+              aria-label="Fit scene to timeline"
+              title="Fit scene"
+              onClick={fitTimelineToWidth}
+            >
+              <Maximize2 size={13} />
+            </button>
+            <button
+              type="button"
+              className="cs-tool-btn"
               aria-label={timelineCollapsed ? 'Expand timeline' : 'Collapse timeline'}
               onClick={toggleTimelineCollapsed}
             >
@@ -296,73 +627,178 @@ export const TimelineShell: React.FC = () => {
           </div>
         </div>
 
-        {!timelineCollapsed && timeline.kind === 'scene' && (
+        {!timelineCollapsed && (
           <div className="cs-timeline__body">
-            {/* Track Headers */}
-            <div className="cs-timeline__headers" ref={headersRef} onScroll={e => { if (tracksAreaRef.current) tracksAreaRef.current.scrollTop = e.currentTarget.scrollTop; }}>
-              <div className="cs-timeline__ruler-spacer" />
-              {scene.trackOrder.map((tid) => {
-                const trk = doc.tracks[tid];
-                if (!trk) return null;
-                return (
-                  <div key={tid} className="cs-track-header" style={{ height: trackHeights.get(tid) }}>
-                    <span className={`cs-track-header__badge cs-track-header__badge--${trk.kind}`}>
-                      {trk.name}
-                    </span>
-                    <span className="cs-track-header__kind">{trk.kind}</span>
-                    <div className="cs-track-header__controls">
-                      <button
-                        type="button"
-                        className="cs-tool-btn"
-                        aria-label={`Toggle ${trk.name} visibility`}
-                        onClick={() =>
-                          dispatch({
-                            type: 'updateTrack',
-                            trackId: tid,
-                            patch: { editorHidden: !trk.editorHidden },
-                          })
-                        }
-                      >
-                        {trk.editorHidden ? <EyeOff size={12} /> : <Eye size={12} />}
-                      </button>
-                      <button
-                        type="button"
-                        className="cs-tool-btn"
-                        aria-label={`Toggle ${trk.name} lock`}
-                        onClick={() =>
-                          dispatch({
-                            type: 'updateTrack',
-                            trackId: tid,
-                            patch: { editorLocked: !trk.editorLocked },
-                          })
-                        }
-                      >
-                        {trk.editorLocked ? <Lock size={12} /> : <Unlock size={12} />}
-                      </button>
-                      {trk.kind === 'audio' && (
-                        <button
-                          type="button"
-                          className="cs-tool-btn"
-                          aria-label={`Mute ${trk.name}`}
-                          onClick={() =>
-                            dispatch({
-                              type: 'updateTrack',
-                              trackId: tid,
-                              patch: { audio: { muted: !trk.audio?.muted, solo: trk.audio?.solo ?? false } },
-                            })
-                          }
+            {/* Left Dynamic Layer Tree Headers */}
+            <div
+              className="cs-timeline__headers"
+              ref={headersRef}
+              onScroll={(e) => {
+                if (tracksAreaRef.current) tracksAreaRef.current.scrollTop = e.currentTarget.scrollTop;
+              }}
+            >
+              <div className="cs-timeline__ruler-spacer">Layers</div>
+              {flatRows.length === 0 ? (
+                <div className="cs-timeline__empty-msg">No layers in scene</div>
+              ) : (
+                flatRows.map((item) => {
+                  if (item.kind === 'root') {
+                    const r = item.row;
+                    if (r.kind === 'layer') {
+                      const layer: TimelineLayerRow = r;
+                      const isSel = selectedObjectIds.includes(layer.objectId);
+                      const hasChildren = layer.children.length > 0;
+                      return (
+                        <div
+                          key={layer.id}
+                          className={`cs-motion-row-header ${isSel ? 'cs-motion-row-header--selected' : ''}`}
+                          onClick={() => selectObjects([layer.objectId])}
                         >
-                          {trk.audio?.muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
-                        </button>
+                          <button
+                            type="button"
+                            className="cs-motion-row-header__chevron"
+                            disabled={!hasChildren}
+                            aria-label={layer.expanded ? `Collapse ${layer.label}` : `Expand ${layer.label}`}
+                            aria-expanded={hasChildren ? layer.expanded : undefined}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (hasChildren) toggleLayerExpanded(layer.objectId);
+                            }}
+                          >
+                            {hasChildren ? (
+                              layer.expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />
+                            ) : null}
+                          </button>
+                          <Layers size={12} className="cs-motion-row-header__icon" />
+                          <span className="cs-motion-row-header__label" title={layer.label}>
+                            {layer.label}
+                          </span>
+                          <div className="cs-motion-row-header__actions">
+                            <button
+                              type="button"
+                              className="cs-tool-btn"
+                              aria-label={`Toggle ${layer.label} visibility`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                dispatch({
+                                  type: 'updateSceneObject',
+                                  objectId: layer.objectId,
+                                  patch: { editorHidden: !layer.hidden },
+                                });
+                              }}
+                            >
+                              {layer.hidden ? <EyeOff size={11} /> : <Eye size={11} />}
+                            </button>
+                            <button
+                              type="button"
+                              className="cs-tool-btn"
+                              aria-label={`Toggle ${layer.label} lock`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                dispatch({
+                                  type: 'updateSceneObject',
+                                  objectId: layer.objectId,
+                                  patch: { editorLocked: !layer.locked },
+                                });
+                              }}
+                            >
+                              {layer.locked ? <Lock size={11} /> : <Unlock size={11} />}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+                    if (r.kind === 'audio') {
+                      const audio: TimelineAudioRow = r;
+                      const isSel = selectedClipId === audio.clipId;
+                      return (
+                        <div
+                          key={audio.id}
+                          className={`cs-motion-row-header ${isSel ? 'cs-motion-row-header--selected' : ''}`}
+                          onClick={() => {
+                            selectClip(audio.clipId);
+                            selectObjects([]);
+                            selectActivity(null);
+                            useEditorStore.getState().setLeftPanel('properties');
+                          }}
+                        >
+                          <span className="cs-motion-row-header__chevron" />
+                          <Music size={12} className="cs-motion-row-header__icon cs-motion-row-header__icon--audio" />
+                          <span className="cs-motion-row-header__label" title={audio.label}>
+                            {audio.label}
+                          </span>
+                          <div className="cs-motion-row-header__actions">
+                            <button
+                              type="button"
+                              className="cs-tool-btn"
+                              aria-label={`Mute ${audio.label}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                dispatch({
+                                  type: 'updateTrack',
+                                  trackId: audio.trackId,
+                                  patch: { audio: { muted: !audio.muted, solo: false } },
+                                });
+                              }}
+                            >
+                              {audio.muted ? <VolumeX size={11} /> : <Volume2 size={11} />}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+                    const act: TimelineActivityRow = r;
+                    const isSel = selectedActivityId === act.activityId;
+                    return (
+                      <div
+                        key={act.id}
+                        className={`cs-motion-row-header ${isSel ? 'cs-motion-row-header--selected' : ''}`}
+                        onClick={() => selectActivity(act.activityId)}
+                      >
+                        <span className="cs-motion-row-header__chevron" />
+                        <Flag size={12} className="cs-motion-row-header__icon cs-motion-row-header__icon--activity" />
+                        <span className="cs-motion-row-header__label" title={act.label}>
+                          {act.label}
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  const child = item.row;
+                  const isSel = child.kind === 'preset' && selectedActionId === child.actionId;
+                  return (
+                    <div
+                      key={child.id}
+                      className={`cs-motion-row-header cs-motion-row-header--child ${isSel ? 'cs-motion-row-header--selected' : ''}`}
+                      onClick={() => {
+                        selectObjects([child.ownerId]);
+                        if (child.kind === 'preset') selectAction(child.actionId);
+                      }}
+                    >
+                      {child.kind === 'preset' ? (
+                        <Sparkles size={11} className="cs-motion-row-header__icon" />
+                      ) : child.kind === 'interaction' ? (
+                        <Flag size={11} className="cs-motion-row-header__icon cs-motion-row-header__icon--activity" />
+                      ) : (
+                        <span className="cs-motion-row-header__prop-dot" />
                       )}
+                      <span className="cs-motion-row-header__label" title={child.label}>
+                        {child.label}
+                      </span>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
 
-            {/* Scrollable Ruler + Tracks */}
-            <div className="cs-timeline__lanes" ref={tracksAreaRef} onScroll={e => { if (headersRef.current) headersRef.current.scrollTop = e.currentTarget.scrollTop; }}>
+            {/* Right Synchronized Time Lanes */}
+            <div
+              className="cs-timeline__lanes"
+              ref={tracksAreaRef}
+              onScroll={(e) => {
+                if (headersRef.current) headersRef.current.scrollTop = e.currentTarget.scrollTop;
+              }}
+            >
               <div
                 className="cs-timeline__ruler"
                 style={{ width: `${totalWidthPx}px` }}
@@ -380,103 +816,251 @@ export const TimelineShell: React.FC = () => {
               </div>
 
               <div className="cs-timeline__tracks" style={{ width: `${totalWidthPx}px` }}>
-                {scene.trackOrder.map((tid) => {
-                  const trk = doc.tracks[tid];
-                  if (!trk) return null;
-                  return (
-                    <div key={tid} className="cs-track-lane" style={{ height: trackHeights.get(tid) }}>
-                      {trk.clipOrder.map((cid) => {
-                        const clip = doc.clips[cid];
-                        if (!clip) return null;
-                        const effectiveRange =
-                          dragOffset && dragOffset.clipId === cid
-                            ? { startMs: dragOffset.startMs, endMs: dragOffset.endMs }
-                            : clip.range;
-
-                        const left = Math.round(effectiveRange.startMs * pxPerMs);
-                        const width = Math.max(
-                          clip.kind === 'interactive' ? 20 : 28,
-                          Math.round((effectiveRange.endMs - effectiveRange.startMs) * pxPerMs)
-                        );
-                        const label =
-                          clip.kind === 'visual'
-                            ? doc.objects[clip.objectId]?.name ?? 'Object'
-                            : clip.kind === 'interactive'
-                            ? doc.activities[clip.activityId]?.name ?? 'Activity'
-                            : doc.assets[clip.assetId]?.name ?? 'Audio';
-                        const isSelected =
-                          selectedClipId === cid ||
-                          (clip.kind === 'visual' && selectedObjectIds.includes(clip.objectId)) ||
-                          (clip.kind === 'interactive' && selectedActivityId === clip.activityId);
-
-                        const audioAsset = clip.kind === 'audio' ? doc.assets[clip.assetId] : undefined;
-                        const hasFx =
-                          clip.kind === 'visual' &&
-                          getObjectLocalActions(doc, activeSceneId, clip.objectId).length > 0;
-
-                        return (
+                {flatRows.map((item) => {
+                  if (item.kind === 'root') {
+                    const r = item.row;
+                    if (r.kind === 'layer') {
+                      const effRange =
+                        dragClip && dragClip.clipId === r.clipId
+                          ? { startMs: dragClip.startMs, endMs: dragClip.endMs }
+                          : { startMs: r.startMs, endMs: r.endMs };
+                      const left = Math.round(effRange.startMs * pxPerMs);
+                      const width = Math.max(28, Math.round((effRange.endMs - effRange.startMs) * pxPerMs));
+                      const isSel = selectedObjectIds.includes(r.objectId);
+                      return (
+                        <div key={r.id} className="cs-motion-lane">
                           <div
-                            key={cid}
-                            className={`cs-clip cs-clip--${clip.kind} ${isSelected ? 'cs-clip--selected' : ''}`}
-                            style={{ left, width, top: 3 + (rows.get(cid) ?? 0) * 22 }}
-                            onPointerDown={(e) => handleClipPointerDown(clip, trk, e)}
-                            onDoubleClick={() => {
-                              if (clip.kind === 'visual') openObjectTimeline(clip.objectId);
+                            className={`cs-clip cs-clip--visual ${isSel ? 'cs-clip--selected' : ''}`}
+                            style={{ left, width }}
+                            onPointerDown={(e) => {
+                              selectObjects([r.objectId]);
+                              startClipDrag(r.clipId, r.startMs, r.endMs, r.locked, false, e);
                             }}
                           >
-                            {audioAsset?.kind === 'audio' && clip.kind === 'audio' && <AudioWaveform blobId={audioAsset.source.blobId} sourceRange={clip.settings.sourceRange}/>}
-                            <span className="cs-clip__label">{label}</span>
-                            {hasFx && <span className="cs-clip__fx">fx</span>}
-                            {clip.kind !== 'interactive' && (
-                              <div
-                                className="cs-clip__trim-right"
-                                onPointerDown={(e) => handleClipTrimPointerDown(clip, trk, e)}
+                            <span className="cs-clip__label">{r.label}</span>
+                            {!r.expanded &&
+                              r.summaryKeySceneTimes.map((t) => (
+                                <span
+                                  key={t}
+                                  className="cs-motion-summary-key"
+                                  style={{ left: Math.round((t - effRange.startMs) * pxPerMs) }}
+                                  title={`Keyframe at ${(t / 1000).toFixed(2)}s`}
+                                />
+                              ))}
+                            <div
+                              className="cs-clip__trim-right"
+                              onPointerDown={(e) =>
+                                startClipDrag(r.clipId, r.startMs, r.endMs, r.locked, true, e)
+                              }
+                            />
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    if (r.kind === 'audio') {
+                      const effRange =
+                        dragClip && dragClip.clipId === r.clipId
+                          ? { startMs: dragClip.startMs, endMs: dragClip.endMs }
+                          : { startMs: r.startMs, endMs: r.endMs };
+                      const left = Math.round(effRange.startMs * pxPerMs);
+                      const width = Math.max(28, Math.round((effRange.endMs - effRange.startMs) * pxPerMs));
+                      const isSel = selectedClipId === r.clipId;
+                      const clip = doc.clips[r.clipId];
+                      const audioAsset = doc.assets[r.assetId];
+                      return (
+                        <div key={r.id} className="cs-motion-lane">
+                          <div
+                            className={`cs-clip cs-clip--audio ${isSel ? 'cs-clip--selected' : ''}`}
+                            style={{ left, width }}
+                            onPointerDown={(e) => {
+                              selectClip(r.clipId);
+                              selectObjects([]);
+                              selectActivity(null);
+                              startClipDrag(r.clipId, r.startMs, r.endMs, r.locked, false, e);
+                            }}
+                          >
+                            {audioAsset?.kind === 'audio' && clip?.kind === 'audio' && (
+                              <AudioWaveform
+                                blobId={audioAsset.source.blobId}
+                                sourceRange={clip.settings.sourceRange}
                               />
                             )}
+                            <span className="cs-clip__label">{r.label}</span>
+                            <div
+                              className="cs-clip__trim-right"
+                              onPointerDown={(e) =>
+                                startClipDrag(r.clipId, r.startMs, r.endMs, r.locked, true, e)
+                              }
+                            />
                           </div>
-                        );
-                      })}
+                        </div>
+                      );
+                    }
+
+                    const effRange =
+                      dragClip && dragClip.clipId === r.clipId
+                        ? { startMs: dragClip.startMs, endMs: dragClip.endMs }
+                        : { startMs: r.startMs, endMs: r.endMs };
+                    const left = Math.round(effRange.startMs * pxPerMs);
+                    const width = Math.max(20, Math.round((effRange.endMs - effRange.startMs) * pxPerMs));
+                    const isSel = selectedActivityId === r.activityId;
+                    return (
+                      <div key={r.id} className="cs-motion-lane">
+                        <div
+                          className={`cs-clip cs-clip--interactive ${isSel ? 'cs-clip--selected' : ''}`}
+                          style={{ left, width }}
+                          onPointerDown={(e) => {
+                            selectActivity(r.activityId);
+                            startClipDrag(r.clipId, r.startMs, r.endMs, false, false, e);
+                          }}
+                        >
+                          <span className="cs-clip__label">{r.label}</span>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const child = item.row;
+                  if (child.kind === 'property') {
+                    const times = child.keyframes.map((k) =>
+                      dragKey?.keyId === k.keyId ? Math.max(0, k.sceneTimeMs + dragKey.deltaMs) : k.sceneTimeMs
+                    );
+                    const minT = times.length > 1 ? Math.min(...times) : undefined;
+                    const maxT = times.length > 1 ? Math.max(...times) : undefined;
+                    return (
+                      <div key={child.id} className="cs-motion-lane cs-motion-lane--child">
+                        {minT !== undefined && maxT !== undefined && (
+                          <div
+                            className="cs-motion-span-line"
+                            style={{
+                              left: Math.round(minT * pxPerMs),
+                              width: Math.max(2, Math.round((maxT - minT) * pxPerMs)),
+                            }}
+                          />
+                        )}
+                        {child.keyframes.map((key) => {
+                          const isKeySel = selectedKeys.some(
+                            (sk) =>
+                              sk.actionId === key.actionId &&
+                              sk.property === key.property &&
+                              sk.keyId === key.keyId
+                          );
+                          const delta = dragKey?.keyId === key.keyId ? dragKey.deltaMs : 0;
+                          const displaySceneMs = Math.max(0, key.sceneTimeMs + delta);
+                          return (
+                            <button
+                              type="button"
+                              key={key.keyId}
+                              className={`cs-timeline-key cs-motion-key ${isKeySel ? 'cs-timeline-key--selected' : ''} ${key.outOfRange ? 'cs-motion-key--out' : ''}`}
+                              aria-label={`${child.label} key at ${(key.sceneTimeMs / 1000).toFixed(2)}s`}
+                              aria-pressed={isKeySel}
+                              style={{ left: Math.round(displaySceneMs * pxPerMs) }}
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                                const startX = e.clientX;
+                                let moved = false;
+                                let finalDelta = 0;
+                                e.currentTarget.setPointerCapture(e.pointerId);
+
+                                const onMove = (ev: PointerEvent) => {
+                                  const dx = ev.clientX - startX;
+                                  if (Math.abs(dx) > 3) moved = true;
+                                  const rawTarget = key.sceneTimeMs + Math.round(dx / pxPerMs);
+                                  const snapped = snapTime(rawTarget);
+                                  finalDelta = snapped - key.sceneTimeMs;
+                                  setDragKey({ keyId: key.keyId, deltaMs: finalDelta });
+                                };
+
+                                const onUp = () => {
+                                  window.removeEventListener('pointermove', onMove);
+                                  window.removeEventListener('pointerup', onUp);
+                                  window.removeEventListener('pointercancel', onCancel);
+                                  setSnapGuideMs(null);
+                                  setDragKey(null);
+                                  if (moved && finalDelta !== 0) {
+                                    moveKeyframeByDelta(
+                                      doc,
+                                      { actionId: key.actionId, property: key.property, keyId: key.keyId },
+                                      finalDelta,
+                                      dispatch
+                                    );
+                                  } else {
+                                    selectObjects([child.ownerId]);
+                                    toggleKeySelection(
+                                      { actionId: key.actionId, property: key.property, keyId: key.keyId },
+                                      e.shiftKey
+                                    );
+                                    setPlayheadMs(key.sceneTimeMs);
+                                  }
+                                };
+
+                                const onCancel = () => {
+                                  window.removeEventListener('pointermove', onMove);
+                                  window.removeEventListener('pointerup', onUp);
+                                  window.removeEventListener('pointercancel', onCancel);
+                                  setSnapGuideMs(null);
+                                  setDragKey(null);
+                                };
+
+                                window.addEventListener('pointermove', onMove);
+                                window.addEventListener('pointerup', onUp);
+                                window.addEventListener('pointercancel', onCancel);
+                              }}
+                            >
+                              <span />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  }
+
+                  if (child.kind === 'preset') {
+                    const eff =
+                      dragPreset && dragPreset.actionId === child.actionId
+                        ? { startSceneMs: dragPreset.startSceneMs, endSceneMs: dragPreset.endSceneMs }
+                        : { startSceneMs: child.startSceneMs, endSceneMs: child.endSceneMs };
+                    const left = Math.round(eff.startSceneMs * pxPerMs);
+                    const width = Math.max(16, Math.round((eff.endSceneMs - eff.startSceneMs) * pxPerMs));
+                    const isSel = selectedActionId === child.actionId;
+                    return (
+                      <div key={child.id} className="cs-motion-lane cs-motion-lane--child">
+                        <div
+                          className={`cs-motion-preset-bar ${isSel ? 'cs-motion-preset-bar--selected' : ''} ${!child.enabled ? 'cs-motion-preset-bar--disabled' : ''}`}
+                          style={{ left, width }}
+                          onPointerDown={(e) => startPresetDrag(child, false, e)}
+                        >
+                          <span>{child.label}</span>
+                          <div
+                            className="cs-clip__trim-right"
+                            onPointerDown={(e) => startPresetDrag(child, true, e)}
+                          />
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div key={child.id} className="cs-motion-lane cs-motion-lane--child">
+                      <span className="cs-motion-interaction-badge" title={child.label}>
+                        <Flag size={10} /> {child.label}
+                      </span>
                     </div>
                   );
                 })}
 
-                {/* Playhead */}
+                {snapGuideMs !== null && (
+                  <div
+                    className="cs-timeline__snap-guide"
+                    style={{ left: `${Math.round(snapGuideMs * pxPerMs)}px` }}
+                  />
+                )}
+
                 <div
-                  className="cs-timeline__playhead"
+                  className={`cs-timeline__playhead ${autoKeyframe ? 'cs-timeline__playhead--recording' : ''}`}
                   style={{ left: `${Math.round(playheadMs * pxPerMs)}px` }}
                 />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {!timelineCollapsed && timeline.kind === 'object' && (
-          <div className="cs-timeline__body">
-            <div className="cs-timeline__headers">
-              <div className="cs-timeline__ruler-spacer" />
-              {getObjectLocalActions(doc, activeSceneId, timeline.objectId).map((actn) => (
-                <div key={actn.id} className="cs-track-header">
-                  <span className="cs-track-header__badge cs-track-header__badge--visual">
-                    {actn.name}
-                  </span>
-                </div>
-              ))}
-            </div>
-            <div className="cs-timeline__lanes">
-              <div className="cs-timeline__ruler" style={{ width: `${totalWidthPx}px` }} onPointerDown={handleRulerPointerDown}>
-                {secondTicks.map((t) => (
-                  <div key={t} className="cs-timeline__tick tabular-nums" style={{ left: `${Math.round(t * pxPerMs)}px` }}>
-                    +{t / 1000}s
-                  </div>
-                ))}
-              </div>
-              <div className="cs-timeline__tracks" style={{ width: `${totalWidthPx}px` }}>
-                {getObjectLocalActions(doc, activeSceneId, timeline.objectId).map(action => (
-                  <div key={action.id} className="cs-track-lane"><ObjectActionClip action={action} scale={pxPerMs} limit={rulerDurationMs} origin={originMs}/></div>
-                ))}
-                {playheadMs >= originMs && playheadMs <= limitMs && (
-                  <div className="cs-timeline__playhead" style={{ left: Math.round((playheadMs - originMs) * pxPerMs) }} />
-                )}
               </div>
             </div>
           </div>
