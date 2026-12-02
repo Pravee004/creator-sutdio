@@ -264,3 +264,8 @@
 }
 .cs-track-lane > .cs-clip { height: 20px; bottom: auto; }
 .cs-clip { border-radius: 3px; }
+.cs-timeline-key {
+  position:absolute; top:0; z-index:2; transform:translateX(-50%); width:18px; height:18px; background:transparent; border:0;
+  span { display:inline-block; width:7px; height:7px; transform:rotate(45deg); background:var(--cs-accent-strong); border:1px solid var(--cs-bg-canvas); }
+  &:hover span,&:focus-visible span { background:white; }
+}

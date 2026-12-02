@@ -1,3 +1,4 @@
+import { assignAnimation } from '../../application/assignAnimation';
 import { useEffect, useRef, useState } from 'react';
 import { Search, ArrowUpRight, Layers, Film, PenTool } from 'lucide-react';
 import { useEditorStore } from '../../application/editorStore';
@@ -92,6 +93,12 @@ export function StudioSearch() {
               },
             });
           }
+      if(obj?.kind==='character') {
+        const asset=doc.assets[obj.assetId];
+        if(asset?.kind==='character')for(const id of asset.animationIds){const anim=doc.animations[id];
+          if(anim)results.push({label:'Play '+anim.name,section:'Animation',icon:Film,run:()=>assignAnimation(obj,anim)});
+        }
+      }
       for (const [id, label, keyHint] of sceneTools)
         results.push({
           label,

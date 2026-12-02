@@ -10,19 +10,26 @@ import { formatDisplayValue, readValueRef } from '../../engines/data';
 import { ArtworkSvgNodes } from './ArtworkRenderer';
 import { useMediaSource } from './useMediaSource';
 
-export function SceneObjectContent({
-  doc,
-  obj,
-  ev,
-  transform,
-  session,
-}: {
+interface ObjectLayerProps {
   doc: ProjectDocument;
   obj: SceneObject;
   ev?: EvaluatedObjectState;
   transform: Transform;
   session?: RuntimeSession;
-}) {
+}
+
+export function SceneObjectContent(props:ObjectLayerProps) {
+  const {ev}=props;
+  const blend=ev?.appearanceBlend;
+  if(!ev || !blend)return <ObjectLayer {...props}/>;
+  const previous=blend.kind==='pose'?{...ev,poseId:blend.from}:{...ev,overrideAssetId:blend.from};
+  return <g data-transition="crossfade">
+    <g opacity={1-blend.progress}><ObjectLayer {...props} ev={previous}/></g>
+    <g opacity={blend.progress}><ObjectLayer {...props}/></g>
+  </g>;
+}
+
+function ObjectLayer({doc,obj,ev,transform,session}:ObjectLayerProps) {
   const asset =
     obj.kind === 'image'
       ? doc.assets[ev?.overrideAssetId ?? obj.assetId]
@@ -51,6 +58,7 @@ export function SceneObjectContent({
     if (artwork) {
       content = (
         <svg
+          aria-label={pose ? obj.name + ' · ' + pose.name : obj.name}
           x={x}
           y={y}
           width={width}

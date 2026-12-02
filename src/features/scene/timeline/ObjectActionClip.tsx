@@ -7,10 +7,12 @@ export function ObjectActionClip({
   action,
   scale,
   limit,
+  origin,
 }: {
   action: Action;
   scale: number;
   limit: number;
+  origin:number;
 }) {
   const dispatch = useProjectStore((s) => s.dispatch);
   const select = useEditorStore((s) => s.selectAction);
@@ -46,7 +48,7 @@ export function ObjectActionClip({
     });
   }
   const outside = range.end > limit;
-  return (
+  return (<>
     <button
       type="button"
       aria-label={'Edit ' + action.name + ' timing'}
@@ -115,5 +117,9 @@ export function ObjectActionClip({
       </span>
       {timing.kind === 'range' && <span className="cs-clip__trim-right" />}
     </button>
-  );
+    {action.channelTracks.find(c=>c.property==='opacity')?.keyframes.map(key=><button type="button" key={key.id}
+      className="cs-timeline-key" aria-label={'Seek opacity key at '+key.timeMs+' ms'} title={key.timeMs+' ms · '+Math.round(Number(key.value)*100)+'%'}
+      style={{left:(key.timeMs + range.start-start)*scale}} onClick={()=>{select(action.id);useEditorStore.getState().setPlayheadMs(origin+key.timeMs);}}>
+      <span/></button>)}
+    </>);
 }

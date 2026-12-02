@@ -1,3 +1,7 @@
+import { OpacityKeyframes } from './OpacityKeyframes';
+import { ImageThumbnail } from '../../../components/render/ImageThumbnail';
+import { assignAnimation } from '../../../application/assignAnimation';
+import { AppearancePresets } from './AppearancePresets';
 import { addObjectAction } from '../../../application/addObjectAction';
 import { PoseSequenceEditor } from './PoseSequenceEditor';
 import { ArtworkThumbnail } from '../../../components/render/ArtworkRenderer';
@@ -113,7 +117,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
         </div>
 
         <ActionAudition key={action.id + ':' + startMs + ':' + endMs} action={action} project={doc}/>
-        <PropertySection title={action.category === 'motion' ? 'Motion controls' : action.category === 'appearance' ? 'Appearance controls' : 'Action controls'}>
+        <PropertySection title={action.category === 'motion' ? 'Motion controls' : action.category === 'appearance' ? 'Appearance controls' : action.category === 'character' ? 'Animation controls' : 'Action controls'}>
           <Toggle
             label="Enabled"
             checked={action.enabled}
@@ -284,23 +288,33 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
             options={[{value:'horizontal',label:'X'},{value:'vertical',label:'Y'},{value:'both',label:'XY'},{value:'rotation',label:'Rotate'}]} onChange={axis => {
               if(action.spec.type === 'shake') dispatch({type:'replaceAction',actionId:action.id,next:{...action,spec:{...action.spec,axis}}});
             }}/>}
+          {action.category==='character' && action.spec.type==='playAnimation' && <label className="cs-role-field">Sequence
+            <select aria-label="Assigned animation" value={action.spec.animationId} onChange={e=>{const anim=Object.values(doc.animations).find(a=>a?.id===e.target.value);
+              if(anim)dispatch({type:'replaceAction',actionId:action.id,next:{...action,name:'Play '+anim.name,spec:{type:'playAnimation',animationId:anim.id}}});}}>
+              {Object.values(doc.animations).filter(a=>{const obj=action.target.kind==='object'?doc.objects[action.target.objectId]:undefined;
+                return a && obj?.kind==='character' && a.characterAssetId===obj.assetId;}).map(a=>a&&<option key={a.id} value={a.id}>{a.name}</option>)}
+            </select></label>}
+          <OpacityKeyframes key={action.id} action={action} doc={doc}/>
+          {action.category === 'appearance' && !action.channelTracks.some(c=>c.property==='opacity' && c.keyframes.length) && <AppearancePresets action={action}/>}
           {action.category === 'appearance' && action.spec.type === 'changeColor' && <ColorPicker label="Target color" value={action.spec.color}
             onChange={color=>{if(action.spec.type==='changeColor')dispatch({type:'replaceAction',actionId:action.id,next:{...action,spec:{...action.spec,color}}});}}/>}
           {action.category === 'appearance' && action.spec.type === 'changeText' && <label className="cs-role-field">Replacement text
-            <textarea key={action.id+action.spec.text} className="cs-design-panel__text" defaultValue={action.spec.text} onBlur={e=>{
+            <textarea aria-label="Replacement text" key={action.id+action.spec.text} className="cs-design-panel__text" defaultValue={action.spec.text} onBlur={e=>{
               if(action.spec.type==='changeText' && e.target.value!==action.spec.text)dispatch({type:'replaceAction',actionId:action.id,next:{...action,spec:{...action.spec,text:e.target.value}}});
             }}/></label>}
-          {action.category === 'appearance' && action.spec.type === 'changeImage' && <label className="cs-role-field">Replacement image
-            <select value={action.spec.assetId} onChange={e=>{const asset=Object.values(doc.assets).find(a=>a?.id===e.target.value);
-              if(asset && action.spec.type==='changeImage')dispatch({type:'replaceAction',actionId:action.id,next:{...action,spec:{...action.spec,assetId:asset.id}}});
-            }}>{Object.values(doc.assets).filter(a=>a?.kind==='image').map(a=>a&&<option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
+          {action.category === 'appearance' && action.spec.type === 'changeImage' && <div className="cs-image-choices" role="group" aria-label="Replacement image">
+            {Object.values(doc.assets).filter(asset=>asset?.kind==='image').map(asset=>asset?.kind==='image' && <button key={asset.id} type="button"
+              className="cs-image-choices__item" aria-pressed={action.spec.type==='changeImage' && action.spec.assetId===asset.id}
+              onClick={()=>{if(action.spec.type==='changeImage')dispatch({type:'replaceAction',actionId:action.id,next:{...action,spec:{...action.spec,assetId:asset.id}}});}}>
+              <ImageThumbnail asset={asset}/><span>{asset.name}</span></button>)}
+          </div>}
           {action.category === 'appearance' && action.spec.type === 'changePose' && <div className="cs-pose-sequence__frames">
             {Object.values(doc.poses).filter(p=>{const obj=action.target.kind==='object'?doc.objects[action.target.objectId]:undefined;return p && obj?.kind==='character' && p.characterAssetId===obj.assetId;})
               .map(p=>p && <button type="button" key={p.id} className="cs-pose-sequence__frame" aria-pressed={action.spec.type==='changePose'&&p.id===action.spec.poseId}
               onClick={()=>{if(action.spec.type==='changePose')dispatch({type:'replaceAction',actionId:action.id,next:{...action,spec:{...action.spec,poseId:p.id}}});}}>
               <ArtworkThumbnail artwork={doc.artworks[p.artworkId]}/><span>{p.name}</span></button>)}
           </div>}
-          {action.category === 'appearance' && action.spec.type === 'changeOpacity' && <SliderValue label="Target opacity" unit="%" min={0} max={100}
+          {action.category === 'appearance' && action.spec.type === 'changeOpacity' && !action.channelTracks.some(c=>c.property==='opacity' && c.keyframes.length) && <SliderValue label="Target opacity" unit="%" min={0} max={100}
             value={action.spec.opacity * 100} onChange={pct => {
               if(action.spec.type === 'changeOpacity') dispatch({type:'replaceAction',actionId:action.id,next:{...action,spec:{...action.spec,opacity:pct/100}}});
             }}/>}
@@ -346,7 +360,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
             />
           )}
 
-          {timing.kind === 'range' && (
+          {timing.kind === 'range' && !action.channelTracks.some(c=>c.property==='opacity' && c.keyframes.length) && (
             <VisualPresetPicker
               label="Easing"
               value={timing.easing}
@@ -706,6 +720,53 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
               onAdd={type => {addObjectAction(doc,primary,category,type);setAddActionKind('none');}} onSelect={id=>{selectAction(id);useEditorStore.getState().openObjectTimeline(primary.id);}}/>
           </PropertySection>;
         })}
+        {primary.kind === 'character' && charAsset?.kind === 'character' && (
+          <PropertySection
+            title="Poses & Animations"
+            onAdd={() => {setEditingAnimation(null);setCreatingAnim(v=>!v);}}
+            addLabel="Create Pose Animation"
+          >
+            <div className="cs-pose-sequence__frames">
+              {charPoses.map((p) => {
+                const isSelectedPose = (primary.poseOverrideId ?? charAsset.defaultPoseId) === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="cs-pose-sequence__frame" aria-pressed={isSelectedPose}
+                    onClick={() =>
+                      dispatch({
+                        type: 'updateSceneObject',
+                        objectId: primary.id,
+                        patch: { poseOverrideId: p.id } as Partial<SceneObject>,
+                      })
+                    }
+                  >
+                    <ArtworkThumbnail artwork={doc.artworks[p.artworkId]}/><span>{p.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {creatingAnim && <PoseSequenceEditor key={primary.id + (editingAnimation??'new')} asset={charAsset} poses={charPoses}
+              project={doc} animation={editingAnimation?doc.animations[editingAnimation]:undefined} close={()=>{setCreatingAnim(false);setEditingAnimation(null);}}/>}
+
+            {charAnims.map((anim) => (
+              <div key={anim.id} className="cs-list-item">
+                <button type="button" className="cs-btn cs-btn--sm" title={anim.origin==='custom'?'Edit sequence':'Use sequence as a new copy'}
+                  onClick={()=>{setEditingAnimation(anim.id);setCreatingAnim(true);}}>{anim.name}</button>
+                <button
+                  type="button"
+                  className="cs-btn cs-btn--sm"
+                  aria-label={'Assign '+anim.name+' animation'}
+                  onClick={()=>assignAnimation(primary,anim)}
+                >
+                  <Plus size={12} /> Assign
+                </button>
+              </div>
+            ))}
+          </PropertySection>
+        )}
         {clip && <ClipTiming clip={clip}/>}
         <PropertySection title="Position & Size">
           <div className="cs-prop-row__grid-2">
@@ -895,75 +956,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
           </PropertySection>
         )}
 
-        {primary.kind === 'character' && charAsset?.kind === 'character' && (
-          <PropertySection
-            title="Poses & Animations"
-            onAdd={() => {setEditingAnimation(null);setCreatingAnim(v=>!v);}}
-            addLabel="Create Pose Animation"
-          >
-            <div className="cs-pose-sequence__frames">
-              {charPoses.map((p) => {
-                const isSelectedPose = (primary.poseOverrideId ?? charAsset.defaultPoseId) === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="cs-pose-sequence__frame" aria-pressed={isSelectedPose}
-                    onClick={() =>
-                      dispatch({
-                        type: 'updateSceneObject',
-                        objectId: primary.id,
-                        patch: { poseOverrideId: p.id } as Partial<SceneObject>,
-                      })
-                    }
-                  >
-                    <ArtworkThumbnail artwork={doc.artworks[p.artworkId]}/><span>{p.name}</span>
-                  </button>
-                );
-              })}
-            </div>
 
-            {creatingAnim && <PoseSequenceEditor key={primary.id + (editingAnimation??'new')} asset={charAsset} poses={charPoses}
-              project={doc} animation={editingAnimation?doc.animations[editingAnimation]:undefined} close={()=>{setCreatingAnim(false);setEditingAnimation(null);}}/>}
-
-            {charAnims.map((anim) => (
-              <div key={anim.id} className="cs-list-item">
-                <button type="button" className="cs-btn cs-btn--sm" title={anim.origin==='custom'?'Edit sequence':'Use sequence as a new copy'}
-                  onClick={()=>{setEditingAnimation(anim.id);setCreatingAnim(true);}}>{anim.name}</button>
-                <button
-                  type="button"
-                  className="cs-btn cs-btn--sm"
-                  onClick={() => {
-                    const actionId = createId<'action'>('actn');
-                    dispatch({
-                      type: 'addAction',
-                      action: {
-                        id: actionId,
-                        sceneId: activeSceneId,
-                        name: `Play ${anim.name}`,
-                        enabled: true,
-                        target: { kind: 'object', objectId: primary.id },
-                        schedule: {
-                          kind: 'objectTime',
-                          ownerObjectId: primary.id,
-                          timing: { kind: 'range', range: { startMs: 0, endMs: 2000 }, easing: 'linear' },
-                        },
-                        channelTracks: [],
-                        endBehavior: 'restore',
-                        category: 'character',
-                        spec: { type: 'playAnimation', animationId: anim.id },
-                      },
-                    });
-                    selectAction(actionId);
-                    useEditorStore.getState().openObjectTimeline(primary.id);
-                  }}
-                >
-                  <Plus size={12} /> Assign
-                </button>
-              </div>
-            ))}
-          </PropertySection>
-        )}
 
 
       </div>

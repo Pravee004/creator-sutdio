@@ -698,6 +698,15 @@ function executeCommandMutation(
     }
 
     case 'replaceAction': {
+      const old=draft.actions[cmd.actionId]?.schedule.timing,newTiming=cmd.next.schedule.timing;
+      if(old?.kind==='range' && newTiming.kind==='range' && cmd.next.channelTracks.length){
+        const delta=newTiming.range.startMs-old.range.startMs;
+        if(delta && delta===newTiming.range.endMs-old.range.endMs){
+          draft.actions[cmd.actionId]={...cmd.next,channelTracks:cmd.next.channelTracks.map(channel=>({...channel,
+            keyframes:channel.keyframes.map(key=>({...key,timeMs:Math.max(0,key.timeMs+delta)}))}))};
+          return {ok:true,changedIds:[cmd.actionId]};
+        }
+      }
       draft.actions[cmd.actionId] = cmd.next;
       return { ok: true, changedIds: [cmd.actionId] };
     }

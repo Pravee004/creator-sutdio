@@ -1,3 +1,4 @@
+import { solveCubicBezierEasing } from '../actions';
 import { describe, expect, it } from 'vitest';
 import { createNumberWorkshopProject } from '../../domain/fixtures';
 import { asId } from '../../domain/ids';
@@ -272,4 +273,11 @@ describe('Core Engines: Timeline, Data, Actions, Events, Interaction & Playback'
     );
     expect(cond.ok && cond.value).toBe(true);
   });
+});
+
+it('returns exact authored endpoints for discrete type-on and numeric opacity channels', () => {
+  for(const easing of ['linear','easeIn','easeOut','easeInOut','hold'] as const) {
+    expect(solveCubicBezierEasing(easing,0)).toBe(0);
+    expect(solveCubicBezierEasing(easing,1)).toBe(1);
+  }
 });

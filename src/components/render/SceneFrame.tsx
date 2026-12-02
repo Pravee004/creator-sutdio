@@ -1,3 +1,5 @@
+import { SceneSpotlight } from './SceneSpotlight';
+import { ObjectHighlight } from './ObjectHighlight';
 import { compileScene } from '../../engines/timeline';
 import { evaluateSceneVisualState } from '../../engines/actions';
 import type { ProjectDocument, Scene } from '../../domain/models';
@@ -17,6 +19,7 @@ export function SceneFrame({
 }) {
   const states = evaluateSceneVisualState(project, scene.id, timeMs);
   const { width, height } = project.settings.canvas;
+  const visualItems=compileScene(project,scene.id)?.visualItems??[];
   const background = scene.background;
   const asset =
     background.kind === 'asset' && project.assets[background.assetId];
@@ -46,7 +49,7 @@ export function SceneFrame({
           <ArtworkSvgNodes artwork={art} />
         </svg>
       )}
-      {compileScene(project, scene.id)?.visualItems.map(
+      {visualItems.map(
         ({ objectId, clipId }) => {
           const obj = project.objects[objectId],
             ev = states[objectId];
@@ -63,10 +66,12 @@ export function SceneFrame({
                 ev={ev}
                 transform={t}
               />
+              {ev.highlight && <ObjectHighlight effect={ev.highlight} transform={t}/>}
             </g>
           );
         },
       )}
+      <SceneSpotlight states={states} width={width} height={height} included={visualItems.map(i=>i.objectId)}/>
     </svg>
   );
 }

@@ -203,6 +203,45 @@ try {
       await capture(prefix + '-' + width);
     }
   };
+  async function openPublishedLesson(folder) {
+    const packageRoot = join(downloads, folder);
+    await mkdir(packageRoot);
+    const interactive =
+      "[...document.querySelectorAll('.cs-modal .cs-list-item')].find(r=>r.innerText.includes('Interactive Lesson Package'))?.querySelector('button')";
+    await wait(interactive + ' && !' + interactive + '.disabled');
+    const existing = new Set(await readdir(downloads));
+    await evaluate(interactive + '.click()');
+    const zip = await JSZip.loadAsync(
+      await readFile(
+        join(
+          downloads,
+          await until(
+            async () =>
+              (await readdir(downloads)).find(
+                (name) => name.endsWith('.zip') && !existing.has(name),
+              ),
+            'new lesson package',
+          ),
+        ),
+      ),
+    );
+    for (const name of ['lesson.json', 'player.js', 'player.css', 'index.html'])
+      await writeFile(
+        join(packageRoot, name),
+        await zip.file(name).async('nodebuffer'),
+      );
+    await mkdir(join(packageRoot, 'assets'), { recursive: true });
+    for (const entry of Object.values(zip.files))
+      if (/^assets\/[\w-]+$/.test(entry.name))
+        await writeFile(
+          join(packageRoot, entry.name),
+          await entry.async('nodebuffer'),
+        );
+    await send('Page.navigate', {
+      url: origin + '/qa-output/' + folder + '/index.html',
+    });
+  }
+  if(process.env.CANOPY_QA_CASE !== 'counting') {
   await click('New Sample Copy');
   await wait("document.querySelector('.cs-timeline')");
   await click('Assets');
@@ -404,44 +443,6 @@ try {
   assert(audioCheck.peak>0.001,'exported chime must be audible');
   assert(Math.abs(audioCheck.duration-14)<0.6,'expected a 14 s linearized lesson, got '+audioCheck.duration+' s');
   console.log('PASS decoded 1920 × 1080 WebM with audible audio and 14-second scene order');
-  async function openPublishedLesson(folder) {
-    const packageRoot = join(downloads, folder);
-    await mkdir(packageRoot);
-    const interactive =
-      "[...document.querySelectorAll('.cs-modal .cs-list-item')].find(r=>r.innerText.includes('Interactive Lesson Package'))?.querySelector('button')";
-    await wait(interactive + ' && !' + interactive + '.disabled');
-    const existing = new Set(await readdir(downloads));
-    await evaluate(interactive + '.click()');
-    const zip = await JSZip.loadAsync(
-      await readFile(
-        join(
-          downloads,
-          await until(
-            async () =>
-              (await readdir(downloads)).find(
-                (name) => name.endsWith('.zip') && !existing.has(name),
-              ),
-            'new lesson package',
-          ),
-        ),
-      ),
-    );
-    for (const name of ['lesson.json', 'player.js', 'player.css', 'index.html'])
-      await writeFile(
-        join(packageRoot, name),
-        await zip.file(name).async('nodebuffer'),
-      );
-    await mkdir(join(packageRoot, 'assets'), { recursive: true });
-    for (const entry of Object.values(zip.files))
-      if (/^assets\/[\w-]+$/.test(entry.name))
-        await writeFile(
-          join(packageRoot, entry.name),
-          await entry.async('nodebuffer'),
-        );
-    await send('Page.navigate', {
-      url: origin + '/qa-output/' + folder + '/index.html',
-    });
-  }
   await openPublishedLesson('sample');
   await wait("document.body.innerText.includes('waitingForActivity')");
   assert((await evaluate('document.body.innerText')).includes('Scene 6.0s'));
@@ -456,6 +457,7 @@ try {
   console.log(
     'PASS hosted lesson blocks, retries, awards once, advances and restarts',
   );
+  }
   await verifyCountingLesson({
     origin,
     send,

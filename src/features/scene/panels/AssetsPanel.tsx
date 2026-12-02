@@ -1,3 +1,4 @@
+import { ImageThumbnail } from '../../../components/render/ImageThumbnail';
 import React, { useEffect, useRef, useState } from 'react';
 import { Mic, Music, Plus, Square, Upload } from 'lucide-react';
 import { createId, nowIso } from '../../../domain/ids';
@@ -129,7 +130,7 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ blobRepo }) => {
             name: asset.name,
             kind: 'image',
             assetId: asset.id,
-            fit: 'contain' as 'fit',
+            fit: 'fit',
             transform: {
               position: { x: 700, y: 360 },
               size: { width: 320, height: 240 },
@@ -386,7 +387,7 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ blobRepo }) => {
               <div className="cs-asset-card__thumb">
                 {art ? (
                   <ArtworkThumbnail artwork={art} />
-                ) : asset.kind === 'audio' ? (
+                ) : asset.kind === 'image' ? (<ImageThumbnail asset={asset}/>) : asset.kind === 'audio' ? (
                   <Music size={22} color="#56B89D" />
                 ) : (
                   <span className="cs-list-item__meta">{asset.kind}</span>

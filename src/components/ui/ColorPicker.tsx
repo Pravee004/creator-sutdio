@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import './ColorPicker.scss';
 
 const STUDIO_SWATCHES = [
@@ -29,6 +29,13 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
 
+  const [hex,setHex]=useState(value.toUpperCase());
+  useEffect(()=>setHex(value.toUpperCase()),[value]);
+  function commit() {
+    const next=hex.trim().replace(/^#?/,'#').toUpperCase();
+    if(/^#[0-9A-F]{6}$/.test(next)){if(next!==value.toUpperCase())onChange(next);setHex(next);}
+    else setHex(value.toUpperCase());
+  }
   return (
     <div className="cs-color-picker">
       <div className="cs-color-picker__row">
@@ -49,10 +56,11 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
             type="text"
             className="cs-color-picker__hex tabular-nums"
             aria-label={`${label} hex`}
-            value={value.toUpperCase()}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (/^#[0-9A-Fa-f]{6}$/.test(v)) onChange(v.toUpperCase());
+            value={hex} spellCheck={false}
+            onChange={e=>setHex(e.target.value)}
+            onBlur={commit}
+            onKeyDown={e=>{if(e.nativeEvent.isComposing)return;if(e.key==='Enter')e.currentTarget.blur();
+              if(e.key==='Escape'){setHex(value.toUpperCase());e.stopPropagation();}
             }}
           />
           <input

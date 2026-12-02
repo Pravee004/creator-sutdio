@@ -32,6 +32,7 @@ export const SHAKE_HZ: Record<'slow' | 'normal' | 'fast', number> = {
 };
 
 export interface EvaluatedHighlight {
+  priority: number;
   style: string;
   color: string;
   intensity: number;
@@ -53,6 +54,7 @@ export interface EvaluatedObjectState {
   overrideAssetId?: AssetId;
   overrideColor?: string;
   overrideText?: string;
+  appearanceBlend?: {kind:'image';from:AssetId;progress:number}|{kind:'pose';from:PoseId;progress:number};
   highlight?: EvaluatedHighlight;
 }
 
@@ -66,7 +68,7 @@ export interface ActiveEventActionInstance {
 
 export function solveCubicBezierEasing(easing: Easing, t: number): number {
   const clamped = Math.max(0, Math.min(1, t));
-  if (easing === 'linear') return clamped;
+  if (clamped === 0 || clamped === 1 || easing === 'linear') return clamped;
   if (easing === 'hold') return clamped >= 1 ? 1 : 0;
 
   const [x1, y1, x2, y2] =
@@ -93,6 +95,17 @@ export function solveCubicBezierEasing(easing: Easing, t: number): number {
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
+}
+
+export function numericChannelValue(keys: readonly {timeMs:number;value:number|string;easingToNext:Easing}[], time:number):number|undefined {
+  const ordered=keys.filter(k=>typeof k.value==='number' && Number.isFinite(k.value)).sort((a,b)=>a.timeMs-b.timeMs);
+  const first=ordered[0];if(!first)return;
+  if(time<=first.timeMs)return Number(first.value);
+  for(let i=1;i<ordered.length;i++){
+    const right=ordered[i]!,left=ordered[i-1]!;
+    if(time<=right.timeMs)return lerp(Number(left.value),Number(right.value),solveCubicBezierEasing(left.easingToNext,(time-left.timeMs)/Math.max(1,right.timeMs-left.timeMs)));
+  }
+  return Number(ordered[ordered.length-1]!.value);
 }
 
 function samplePathPosition(segments: PathSegment[], t: number): { point: Point; angleDeg: number } {
@@ -176,7 +189,8 @@ function applySingleAction(
   elapsedMs: Ms,
   durationMs: Ms,
   isCompleted: boolean,
-  doc: ProjectDocument
+  doc: ProjectDocument,
+  priority: number
 ): void {
   const rawProgress = durationMs > 0 ? Math.max(0, Math.min(1, elapsedMs / durationMs)) : 1;
   const easing: Easing =
@@ -215,7 +229,8 @@ function applySingleAction(
           const anim = doc.animations[spec.animationId];
           if (anim && anim.sequence.length >= 2) {
             const idx = Math.floor((elapsedMs * POSE_RATE_PER_SEC[anim.speed]) / 1000) % anim.sequence.length;
-            state.poseId = anim.sequence[idx];
+            state.appearanceBlend=undefined;
+          state.poseId = anim.sequence[idx];
           }
         }
       } else if (spec.type === 'rotate') {
@@ -280,37 +295,56 @@ function applySingleAction(
 
     case 'appearance': {
       const spec = action.spec;
-      if (spec.type === 'show') {
-        state.visible = true;
-        if (spec.transition.kind === 'fade' && !isCompleted) state.opacity *= p;
-        else if (spec.transition.kind === 'scale' && !isCompleted) {
-          const s = lerp(0.05, 1, p);
-          state.squashX *= s;
-          state.squashY *= s;
+      if (spec.type === 'show' || spec.type === 'hide') {
+        const showing = spec.type === 'show';
+        const reveal = showing ? p : 1 - p;
+        state.visible = showing || (!isCompleted && spec.transition.kind !== 'instant');
+        if (!isCompleted && spec.transition.kind === 'fade') state.opacity *= reveal;
+        if (!isCompleted && (spec.transition.kind === 'scale' || spec.transition.kind === 'pop')) {
+          const scale = spec.transition.kind === 'pop'
+            ? Math.max(0.01, reveal + Math.sin(reveal * Math.PI) * 0.38)
+            : lerp(0.05, 1, reveal);
+          state.squashX *= scale;
+          state.squashY *= scale;
         }
-      } else if (spec.type === 'hide') {
-        if (spec.transition.kind === 'fade' && !isCompleted) {
-          state.opacity *= 1 - p;
-          state.visible = p < 1;
-        } else if (isCompleted || spec.transition.kind === 'instant') {
-          state.visible = false;
+        if (!isCompleted && spec.transition.kind === 'slide') {
+          const amount = 1 - reveal;
+          const direction = spec.transition.direction;
+          if (direction === 'left' || direction === 'right') state.offsetX += amount * baseTransform.size.width * (direction==='left'?-1:1);
+          else state.offsetY += amount * baseTransform.size.height * (direction==='up'?-1:1);
         }
       } else if (spec.type === 'changeOpacity') {
-        state.opacity = lerp(state.opacity, spec.opacity, p);
+        const keys=action.channelTracks.find(ch=>ch.property==='opacity')?.keyframes;
+        const timing=action.schedule.timing;
+        const keyed=keys && numericChannelValue(keys,(timing.kind==='range'?timing.range.startMs:timing.atMs)+elapsedMs);
+        state.opacity=keyed===undefined?(spec.transition.kind==='instant'?spec.opacity:lerp(state.opacity,spec.opacity,p)):Math.max(0,Math.min(1,keyed));
       } else if (spec.type === 'changeColor') {
-        if (p >= 0.5 || isCompleted) state.overrideColor = spec.color;
+        const obj=doc.objects[state.objectId];
+        const paint=obj && (obj.kind==='text'||obj.kind==='shape') ? obj.appearance.fills.find(fill=>fill.enabled)?.paint : undefined;
+        const from=state.overrideColor ?? (paint?.kind==='solid'?paint.color:undefined);
+        if(spec.transition.kind==='fade' && !isCompleted && from && /^#[0-9a-f]{6}$/i.test(from) && /^#[0-9a-f]{6}$/i.test(spec.color)){
+          state.overrideColor='#'+[1,3,5].map(i=>Math.round(lerp(parseInt(from.slice(i,i+2),16),parseInt(spec.color.slice(i,i+2),16),p)).toString(16).padStart(2,'0')).join('');
+        } else if (spec.transition.kind==='instant' || p >= 0.5 || isCompleted) state.overrideColor = spec.color;
       } else if (spec.type === 'changeImage') {
-        if (p >= 0.5 || isCompleted) state.overrideAssetId = spec.assetId;
+        const obj=doc.objects[state.objectId];
+        const from=state.overrideAssetId ?? (obj?.kind==='image'?obj.assetId:undefined);
+        if(spec.transition.kind==='fade' && from && from!==spec.assetId && !isCompleted){
+          state.appearanceBlend={kind:'image',from,progress:p};state.overrideAssetId=spec.assetId;
+        } else if (spec.transition.kind==='instant' || p >= 0.5 || isCompleted){state.appearanceBlend=undefined;state.overrideAssetId = spec.assetId;}
       } else if (spec.type === 'changePose') {
-        if (p >= 0.5 || isCompleted) state.poseId = spec.poseId;
+        const from=state.poseId;
+        if(spec.transition.kind==='fade' && from && from!==spec.poseId && !isCompleted){
+          state.appearanceBlend={kind:'pose',from,progress:p};state.poseId=spec.poseId;
+        } else if (spec.transition.kind==='instant' || p >= 0.5 || isCompleted){state.appearanceBlend=undefined;state.poseId = spec.poseId;}
       } else if (spec.type === 'changeText') {
         state.overrideText =
           spec.transition.kind === 'reveal' ? sliceByGraphemes(spec.text, p) : spec.text;
       } else if (spec.type === 'highlight' && !isCompleted) {
         state.highlight = {
+          priority,
           style: spec.style,
           color: spec.color,
-          intensity: spec.intensity,
+          intensity: spec.intensity * (spec.style === 'pulse' ? 0.6 + 0.4*Math.cos(2*Math.PI*elapsedMs/800) : 1),
           width: spec.width ?? 4,
         };
       }
@@ -322,6 +356,7 @@ function applySingleAction(
         const anim = doc.animations[action.spec.animationId];
         if (anim && anim.sequence.length >= 2) {
           const idx = Math.floor((elapsedMs * POSE_RATE_PER_SEC[anim.speed]) / 1000) % anim.sequence.length;
+          state.appearanceBlend=undefined;
           state.poseId = anim.sequence[idx];
         }
       }
@@ -373,6 +408,7 @@ export function evaluateSceneVisualState(
     };
   }
 
+  let priority=0;
   // Apply scheduled actions in deterministic order
   for (const aid of scene.scheduledActionOrder) {
     const action = doc.actions[aid];
@@ -391,7 +427,7 @@ export function evaluateSceneVisualState(
 
     if (action.schedule.timing.kind === 'instant') {
       if (localTimeMs >= action.schedule.timing.atMs) {
-        applySingleAction(state, obj.transform, action, 1, 1, true, doc);
+        applySingleAction(state, obj.transform, action, 1, 1, true, doc, ++priority);
       }
     } else {
       const { startMs, endMs } = action.schedule.timing.range;
@@ -399,7 +435,7 @@ export function evaluateSceneVisualState(
         const elapsed = Math.min(localTimeMs - startMs, endMs - startMs);
         const duration = Math.max(1, endMs - startMs);
         const isCompleted = localTimeMs >= endMs;
-        applySingleAction(state, obj.transform, action, elapsed, duration, isCompleted, doc);
+        applySingleAction(state, obj.transform, action, elapsed, duration, isCompleted, doc, ++priority);
       }
     }
   }
@@ -415,7 +451,7 @@ export function evaluateSceneVisualState(
     const elapsed = Math.max(0, feedbackTimeMs - inst.startedAtFeedbackMs);
     const duration = Math.max(1, inst.endAtFeedbackMs - inst.startedAtFeedbackMs);
     const isCompleted = feedbackTimeMs >= inst.endAtFeedbackMs;
-    applySingleAction(state, obj.transform, inst.action, elapsed, duration, isCompleted, doc);
+    applySingleAction(state, obj.transform, inst.action, elapsed, duration, isCompleted, doc, ++priority);
   }
 
   return result;

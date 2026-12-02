@@ -472,7 +472,7 @@ export const TimelineShell: React.FC = () => {
               </div>
               <div className="cs-timeline__tracks" style={{ width: `${totalWidthPx}px` }}>
                 {getObjectLocalActions(doc, activeSceneId, timeline.objectId).map(action => (
-                  <div key={action.id} className="cs-track-lane"><ObjectActionClip action={action} scale={pxPerMs} limit={rulerDurationMs}/></div>
+                  <div key={action.id} className="cs-track-lane"><ObjectActionClip action={action} scale={pxPerMs} limit={rulerDurationMs} origin={originMs}/></div>
                 ))}
                 {playheadMs >= originMs && playheadMs <= limitMs && (
                   <div className="cs-timeline__playhead" style={{ left: Math.round((playheadMs - originMs) * pxPerMs) }} />

@@ -1,3 +1,5 @@
+import { SceneSpotlight } from '../../components/render/SceneSpotlight';
+import { ObjectHighlight } from '../../components/render/ObjectHighlight';
 import { MotionPathOverlay } from './MotionPathOverlay';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
@@ -435,19 +437,7 @@ export const SceneCanvas: React.FC = () => {
               onBlur={e=>{if(!e.target.dataset.cancel && e.target.value!==obj.text)dispatch({type:'updateSceneObject',objectId:obj.id,patch:{text:e.target.value} as Partial<SceneObject>});setTextEditor(null);}}
               onKeyDown={e=>{if(e.nativeEvent.isComposing)return;if(e.key==='Escape'){e.currentTarget.dataset.cancel='true';e.currentTarget.blur();}else if(e.key==='Enter' && !e.shiftKey){e.preventDefault();e.currentTarget.blur();}}}/>
           </foreignObject>:content}
-        {ev?.highlight && (
-          <rect
-            x={x - 6}
-            y={y - 6}
-            width={width + 12}
-            height={height + 12}
-            rx={12}
-            fill="none"
-            stroke={ev.highlight.color}
-            strokeWidth={ev.highlight.width}
-            opacity={ev.highlight.intensity}
-          />
-        )}
+        {ev?.highlight && <ObjectHighlight effect={ev.highlight} transform={t}/>}
         {isSelected && (
           <g className="cs-selection-box">
             <rect
@@ -772,6 +762,7 @@ export const SceneCanvas: React.FC = () => {
             {/* Objects in Compiled Stacking Order */}
             {orderedObjects.map((obj) => renderSceneObject(obj))}
 
+            <SceneSpotlight states={evaluated} width={canvasW} height={canvasH} included={orderedObjects.filter(o=>!o.editorHidden).map(o=>o.id)}/>
             {creationBounds && <rect {...creationBounds} className="cs-design-artboard__draw-bounds"/>}
             <MotionPathOverlay zoom={zoom}/>
             {/* Snap Guides */}

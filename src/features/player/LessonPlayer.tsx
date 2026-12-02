@@ -1,3 +1,5 @@
+import { SceneSpotlight } from '../../components/render/SceneSpotlight';
+import { ObjectHighlight } from '../../components/render/ObjectHighlight';
 import { DrawingSurface } from './DrawingSurface';
 import { TimelineAudio } from './TimelineAudio';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -129,19 +131,7 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
         onClick={tap}
       >
         <SceneObjectContent doc={project} obj={obj} ev={fill ? {...ev,overrideColor:fill} : ev} transform={t} session={session} />
-        {ev.highlight && (
-          <rect
-            x={x - 8}
-            y={y - 8}
-            width={width + 16}
-            height={height + 16}
-            rx={14}
-            fill="none"
-            stroke={ev.highlight.color}
-            strokeWidth={ev.highlight.width}
-            opacity={ev.highlight.intensity}
-          />
-        )}
+        {ev.highlight && <ObjectHighlight effect={ev.highlight} transform={t}/>}
       </g>
     );
   };
@@ -205,6 +195,7 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
           )}
 
           {orderedObjects.map((obj) => renderObject(obj))}
+          <SceneSpotlight states={evaluated} width={canvasW} height={canvasH} included={orderedObjects.map(o=>o.id)}/>
           {activeActivity?.kind === 'drawingTracing' && activeRun?.kind === 'drawingTracing' && project.objects[activeActivity.config.regionObjectId] &&
             <DrawingSurface key={activeRun.attemptId} activity={activeActivity} run={activeRun} region={project.objects[activeActivity.config.regionObjectId]!}
               submit={stroke => controller.submitActivityInput(activeActivity.id,{kind:'addStroke',stroke})} />}

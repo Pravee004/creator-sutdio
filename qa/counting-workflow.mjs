@@ -38,6 +38,12 @@ export async function verifyCountingLesson({
       `(()=>{const el=document.querySelector(${JSON.stringify(q)});el.value=[...el.options].find(o=>o.textContent===${JSON.stringify(text)}).value;el.dispatchEvent(new Event('change',{bubbles:true}));})()`,
     );
   };
+  async function scrub(seconds){
+    const point=await evaluate(`(()=>{const ruler=document.querySelector('.cs-timeline__ruler');const ticks=ruler.querySelectorAll('.cs-timeline__tick');
+      const scale=parseFloat(ticks[1].style.left)-parseFloat(ticks[0].style.left);const r=ruler.getBoundingClientRect();return {x:r.x+${seconds}*scale,y:r.top+r.height/2};})()`);
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,...point});
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
+  }
   await send('Page.navigate', { url: origin });
   await field('New lesson title', 'Audit — Count the Apples');
   await click('Create Lesson');
@@ -57,6 +63,41 @@ export async function verifyCountingLesson({
   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter'});
   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter'});
   await wait("document.querySelector('.cs-canvas-svg').textContent.includes('Count the apples')");
+  await click('Add appearance action');await click('Add Color');
+  await field('Target color hex','125482');
+  await wait(`document.querySelector('.cs-canvas-svg text[fill="#125482"]')`);
+  await click('Fade');await scrub(1);
+  await wait(`[...document.querySelectorAll('.cs-canvas-svg text')].some(t=>t.getAttribute('fill')!=='#125482'&&t.getAttribute('fill')!=='#1E293B')`);
+  await scrub(0);await click('Back');await click('Add appearance action');await click('Add Text');
+  await evaluate(`document.querySelector('[aria-label="Replacement text"]').select()`);
+  await send('Input.insertText',{text:'Count the apples together'});await evaluate('document.activeElement.blur()');
+  await wait(`document.querySelector('[aria-label="Replacement text"]').defaultValue==='Count the apples together'`);
+  await click('Type on');await click('Preview action on canvas');
+  await wait("document.querySelector('.cs-canvas-svg').textContent.includes('Count the apples together')").catch(async e=>{console.log(await evaluate("({time:document.querySelector('.cs-timeline__toolbar').innerText,canvas:document.querySelector('.cs-canvas-svg').textContent,props:document.querySelector('.cs-left-panel').innerText})"));throw e;});
+  await hit('.cs-timeline__ruler',0,.5);
+  await click('Assets');
+  for(const [name,fill] of [['Marker one.png','#f59e0b'],['Marker two.png','#22c55e']]) {
+    await evaluate(`(async()=>{const canvas=document.createElement('canvas');canvas.width=canvas.height=24;
+      const ctx=canvas.getContext('2d');ctx.fillStyle=${JSON.stringify(fill)};ctx.fillRect(0,0,24,24);
+      const blob=await new Promise(r=>canvas.toBlob(r,'image/png'));const dt=new DataTransfer();
+      dt.items.add(new File([blob],${JSON.stringify(name)},{type:'image/png'}));
+      const input=document.querySelector('input[type=file]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await wait(`[...document.querySelectorAll('.cs-asset-card')].some(b=>b.innerText.includes(${JSON.stringify(name)}))`);
+  }
+  await asset('Marker one.png');await field('X','90');await field('Y','85');await field('W','48');await field('H','48');
+  await click('Add appearance action');await click('Add Image');await click('Marker two.png');
+  await wait(`document.querySelector('.cs-image-choices__item[aria-pressed=true]')?.textContent==='Marker two.png'`);
+  async function greenPixel(scope){
+    return evaluate(`(async()=>{const el=document.querySelector(${JSON.stringify(scope)}+' image');if(!el)return false;
+      const img=new Image();img.src=el.getAttribute('href');await img.decode();
+      const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0,1,1);
+      const p=ctx.getImageData(0,0,1,1).data;return p[0]===34&&p[1]===197&&p[2]===94;})()`);
+  }
+  await wait("document.querySelector('.cs-canvas-svg image')");assert(await greenPixel('.cs-canvas-svg'));
+  await click('Crossfade');await scrub(1);
+  await wait(`document.querySelectorAll('.cs-canvas-svg [data-transition=crossfade] image').length===2 && Math.abs(Number(document.querySelector('.cs-canvas-svg [data-transition=crossfade] > g:last-child').getAttribute('opacity'))-0.5)<0.03`);
+  await capture('appearance-image-crossfade');await scrub(0);
+  console.log('PASS appearance color, type-on text and image replacement from real imported PNG files');
   await click('Assets');
   await asset('Ruby the Hen');
   await click('Add motion action');
@@ -99,11 +140,20 @@ export async function verifyCountingLesson({
   await evaluate(
     `document.querySelector('[aria-label="Sequence speed"] [role=radio]:last-child').click()`,
   );
+  await click('Play sequence preview');
+  await wait("document.querySelector('.cs-pose-sequence__monitor')?.dataset.frame==='3'");
+  await click('Pause sequence preview');
   await capture('pose-sequence');
   await click('Save sequence');
   await click('Look around');
   await wait(`document.querySelector('[aria-label="Frame 2 Clap"]')`);
   await click('Cancel sequence edit');
+  await click('Assign Look around animation');
+  await wait(`document.querySelector('[aria-label="Assigned animation"]').selectedOptions[0].text === 'Look around'`);
+  await click('Preview action on canvas');
+  await wait(`document.querySelector('.cs-canvas-svg svg[aria-label="Ruby the Hen · Speak"]')`);
+  await wait(`document.querySelector('.cs-action-audition')?.getAttribute('aria-pressed') === 'false'`);
+  await click('Back');
   await send('Input.dispatchKeyEvent', {
     type: 'keyDown',
     key: 'k',
@@ -170,10 +220,48 @@ export async function verifyCountingLesson({
   await click('Add appearance action');
   await click('Add Pose');
   await click('Clap');
+  await field('Start','2500');await field('End','3500');await click('Crossfade');
+  await scrub(3);await wait(`document.querySelector('.cs-canvas-svg [data-transition=crossfade] svg[aria-label="Ruby the Hen · Clap"]')`);
+  await scrub(0);
   await wait(
     `[...document.querySelectorAll('.cs-pose-sequence__frame')].some(b=>b.innerText==='Clap' && b.getAttribute('aria-pressed')==='true')`,
   );
 
+  await click('Back');
+  await click('Add appearance action');await click('Add Show');
+  for(const transition of ['Cut','Fade','Scale','Pop','Slide']) {
+    await click(transition);await scrub(.8);
+    await wait(`[...document.querySelectorAll('.cs-preset-picker__tile[aria-pressed=true]')].some(b=>b.innerText===${JSON.stringify(transition)})`);
+  }
+  await click('Slide');
+  await evaluate(`[...document.querySelectorAll('[aria-label="Slide direction"] button')].find(b=>b.textContent==='Right').click()`);
+  await click('Preview action on canvas');
+  await wait("document.querySelector('.cs-action-audition')?.getAttribute('aria-pressed')==='true'");
+  await click('Stop action preview');await click('Delete action');
+  await click('Add appearance action');await click('Add Hide');
+  for(const transition of ['Cut','Slide','Pop','Scale','Fade']) {
+    await click(transition);await scrub(.8);
+    await wait(`[...document.querySelectorAll('.cs-preset-picker__tile[aria-pressed=true]')].some(b=>b.innerText===${JSON.stringify(transition)})`);
+  }
+  await click('Preview action on canvas');await wait(`!document.querySelector('.cs-canvas-svg svg[aria-label^="Ruby the Hen"]')`);
+  await click('Delete action');
+  await click('Add appearance action');await click('Add Opacity');await field('Target opacity value','42');
+  await click('Preview action on canvas');await wait(`[...document.querySelectorAll('.cs-canvas-obj')].some(el=>Math.abs(Number(el.getAttribute('opacity'))-0.42)<0.0001)`);
+  await scrub(1);await click('Add opacity keyframe');
+  await field('Opacity key value','18');await selectByText('Key interpolation','Hold');
+  await scrub(1.5);await wait(`[...document.querySelectorAll('.cs-canvas-obj')].some(el=>Number(el.getAttribute('opacity'))===0.18)`);
+  await click('Seek opacity key at 1000 ms');await wait(`document.querySelector('[aria-label="Opacity key time"]').value==='1000'`);
+  await capture('opacity-keyframes');
+  await click('Back');
+  await click('Add appearance action');await click('Add Highlight');
+  await hit('.cs-timeline__ruler',0,.5);
+  for(const [label,style] of [['Glow','glow'],['Pulse','pulse'],['Spotlight','spotlight'],['Box','box'],['Circle','circle'],['Tint','fill'],['Outline','outline'],['Underline','underline']]){
+    await click(label);await wait(`document.querySelector('.cs-canvas-svg [data-highlight="${style}"]')`);
+  }
+  await field('Width','9');await field('Intensity value','62');await field('Color hex','#19B1AB');
+  await wait(`document.querySelector('.cs-canvas-svg [data-highlight="underline"][stroke="#19B1AB"][stroke-width="9"]')`);
+  await capture('appearance-highlight');
+  console.log('PASS live sequence transport, assigned animation, appearance transitions, opacity and eight highlight styles');
   for (let i = 1; i <= 3; i++) {
     await click('Assets');
     await asset('Apple');
@@ -230,10 +318,16 @@ export async function verifyCountingLesson({
   await click('Preview');
   await verifyResponses('authored-counting-feedback');
   async function verifyResponses(screenshot) {
-    await wait("document.querySelector('.cs-player__svg')?.textContent.includes('Count the apples')");
+    await wait("document.querySelector('.cs-player__svg')");
+    await wait(`document.querySelector('.cs-player__svg [data-highlight="underline"]')`);
+    await wait(`document.querySelector('.cs-player__svg svg[aria-label="Ruby the Hen · Speak"]')`);
+    await wait(`document.querySelector('.cs-player__svg [data-highlight="underline"][stroke="#19B1AB"][opacity="0.62"]')`);
     await wait(
       "document.querySelector('.cs-player__status')?.innerText.includes('waitingForActivity')",
     );
+    await wait(`document.querySelector('.cs-player__svg text[fill="#125482"]')?.textContent==='Count the apples together'`);
+    assert(await greenPixel('.cs-player__svg'));
+    await wait(`Math.abs(Number(document.querySelector('.cs-player__svg [aria-label="Ruby the Hen"]').getAttribute('opacity'))-0.42)<0.0001`);
     assert(
       (
         await evaluate("document.querySelector('.cs-player__time').textContent")

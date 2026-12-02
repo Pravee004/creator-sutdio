@@ -44,7 +44,7 @@ export function ActionAudition({
         setPlaying(false);
         return;
       }
-      previous = Math.round(Math.min(end, start + now - origin));
+      previous = Math.round(Math.min(end, start + Math.max(0, now - origin)));
       editor.setPlayheadMs(previous);
       if (previous < end) raf.current = requestAnimationFrame(tick);
       else setPlaying(false);
@@ -57,7 +57,7 @@ export function ActionAudition({
       type="button"
       disabled={!action.enabled}
       onClick={toggle}
-      aria-label={playing ? 'Stop motion preview' : 'Preview action on canvas'}
+      aria-label={playing ? 'Stop action preview' : 'Preview action on canvas'}
       aria-pressed={playing}
     >
       {playing ? <Square size={13} /> : <Play size={14} />}

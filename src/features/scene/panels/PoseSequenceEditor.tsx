@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { ChevronLeft, ChevronRight, Trash2, Check, X } from 'lucide-react';
+import { POSE_RATE_PER_SEC } from '../../../engines/actions';
+import { useEffect, useState } from 'react';
+import { Play, Pause, ChevronLeft, ChevronRight, Trash2, Check, X } from 'lucide-react';
 import type {
   CharacterAnimation,
   CharacterAsset,
@@ -34,6 +35,19 @@ export function PoseSequenceEditor({
   );
   const [active, setActive] = useState(0);
   const [error, setError] = useState('');
+  const [playing,setPlaying]=useState(false);
+  const [frame,setFrame]=useState(0);
+  const rate=POSE_RATE_PER_SEC[speed];
+  useEffect(()=>{
+    if(!playing||sequence.length<2)return;
+    const start=performance.now();
+    let raf=0;
+    const tick=(now:number)=>{setFrame(Math.floor((now-start)*rate/1000)%sequence.length);raf=requestAnimationFrame(tick);};
+    raf=requestAnimationFrame(tick);
+    return ()=>cancelAnimationFrame(raf);
+  },[playing,rate,sequence.length]);
+  const cursor=playing?frame%Math.max(1,sequence.length):active;
+  const poseId=sequence[cursor],pose=poseId&&project.poses[poseId];
   function shift(delta: number) {
     const target = active + delta;
     if (target < 0 || target >= sequence.length) return;
@@ -54,6 +68,14 @@ export function PoseSequenceEditor({
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
+      <div className="cs-pose-sequence__monitor" aria-label="Sequence preview" data-frame={cursor+1}>
+        <ArtworkThumbnail artwork={pose?project.artworks[pose.artworkId]:undefined}/>
+        <div className="cs-pose-sequence__transport">
+          <button type="button" className="cs-tool-btn" disabled={sequence.length<2} aria-label={playing?'Pause sequence preview':'Play sequence preview'}
+            onClick={()=>{if(playing)setActive(cursor);else setFrame(0);setPlaying(!playing);}}>{playing?<Pause size={14}/>:<Play size={14}/>}</button>
+          <span>{pose?.name}</span><small>{rate} fps · {cursor+1}/{sequence.length}</small>
+        </div>
+      </div>
       <div className="cs-pose-sequence__frames" aria-label="Sequence frames">
         {sequence.map((id, index) => {
           const pose = project.poses[id];
@@ -62,11 +84,11 @@ export function PoseSequenceEditor({
               key={index}
               type="button"
               className="cs-pose-sequence__frame"
-              aria-pressed={active === index}
+              aria-pressed={cursor === index}
               aria-label={
                 'Frame ' + (index + 1) + ' ' + (pose?.name ?? 'Missing pose')
               }
-              onClick={() => setActive(index)}
+              onClick={() => {setPlaying(false);setActive(index);}}
             >
               <ArtworkThumbnail
                 artwork={pose && project.artworks[pose.artworkId]}
