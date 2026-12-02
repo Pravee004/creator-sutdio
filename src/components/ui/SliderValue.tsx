@@ -1,4 +1,5 @@
 import React from 'react';
+import { NumericScrubInput } from './NumericScrubInput';
 import './SliderValue.scss';
 
 export interface SliderValueProps {
@@ -24,10 +25,10 @@ export const SliderValue: React.FC<SliderValueProps> = ({
     <div className="cs-slider-val">
       <div className="cs-slider-val__top">
         <span className="cs-slider-val__label">{label}</span>
-        <span className="cs-slider-val__readout tabular-nums">
-          {Math.round(value * 100) / 100}
-          {unit}
-        </span>
+        <div className="cs-slider-val__readout">
+          <NumericScrubInput label="" ariaLabel={label+' value'} value={value} min={min} max={max} step={step} unit={unit}
+            onChange={n=>onChange(Math.min(max,Math.max(min, Number((min + Math.round((n-min)/step)*step).toFixed(8)))))} />
+        </div>
       </div>
       <input
         type="range"

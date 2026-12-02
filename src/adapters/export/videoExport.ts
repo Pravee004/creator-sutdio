@@ -99,6 +99,12 @@ export async function exportLinearVideo(
     if (audio && mix) {
       await audio.resume();
       const origin = audio.currentTime;
+      // Keep timestamps advancing through gaps and after the last audible clip.
+      const silence = audio.createConstantSource();
+      silence.offset.value = 0;
+      silence.connect(mix);
+      silence.start(origin);
+      silence.stop(origin + total / 1000);
       let offset = 0;
       for (const { compiled } of scenes) {
         const solo = compiled.audioItems.some((item) => item.track.audio?.solo);

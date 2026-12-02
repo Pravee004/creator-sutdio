@@ -25,3 +25,9 @@
     margin: 0;
   }
 }
+.cs-slider-val__readout {
+  width: 66px;
+  .cs-numeric { height: 22px; border-color: transparent; padding-inline: 5px; }
+  .cs-numeric:focus-within { border-color: var(--cs-accent); }
+  .cs-numeric__label:empty { display: none; }
+}

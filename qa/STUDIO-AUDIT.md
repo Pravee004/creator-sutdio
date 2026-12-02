@@ -27,7 +27,7 @@ The 42 specification files are in `doc/`. AGENTS and the master specification es
 | F17–19 | Counting preview blocked at 6.0s. Incorrect submission returned the count to zero. A correct submission awarded 10 and restart restored zero. The published tap lesson also rejected a wrong response and rewarded a correct response once. | All modes for each activity, feedback settlement order, seek behavior. |
 | F20 | Sample package advanced to the next scene on completion. | Guarded story branches, revisit policies and pending action cancellation. |
 | F21 | Archive tests cover restoration of binary assets. | Full browser import into a clean library and fidelity of malformed-project diagnostics. |
-| F22 | Chrome downloaded a WebM and decoded a 1920 × 1080 frame after explicit linearization. | Exact duration, exported audio content and timing, complex motion and unavailable codec handling. |
+| F22 | Chrome decoded the 1920 × 1080 WebM, played it to the expected 14-second endpoint and measured an audible signal in the full-length audio track after explicit linearization. | Frame-level sync, cue and mix fidelity, complex motion and unavailable codec handling. |
 | F23 | Unpacked the exported HTML lesson, served it without the editor entry point, answered incorrectly and correctly, advanced, and restarted. | Offline media mix and parity for all twelve activities. |
 | F24–25 | Exported SVG and PNG from the artwork selector. Persistence tests exercise failed saves, and archive tests exercise dependent media. | Pixel bounds, transparency and full error recovery matrix. |
 
@@ -55,3 +55,12 @@ Run `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, and `npm r
 The screenshot directory contains the original Scene capture, refreshed Scene and character Design captures at 1024 × 768, 1440 × 900 and 1920 × 1080, and learner activity and feedback frames. Inspect the images at their native sizes. They record individual states and do not establish keyboard, assistive technology or cross-browser acceptance.
 
 The counting regression uses a generated sample chime for the timed audio clip. Recorded narration, exact feedback-audio settlement, the complete scrub/undo sequence and a complete event-by-event trace beyond the observed matching preview and package outcomes remain outstanding for the mandatory integration lesson.
+
+
+## Editor interaction checks
+
+In Scene mode, Ctrl/Cmd K opens command search. With a character selected, typing “motion path” and pressing Enter creates a timed action, selects its inspector and opens the object timeline. The regression drags its curve handle, previews a bounce on the canvas and uses the arrow keys to retime and undo a timeline action. A separate test creates a pose sequence, moves the third pose into the second slot, changes playback speed, saves it and reopens its frames. Direct Scene text entry is checked in both the preview and the published package.
+
+In Design, P selects the Pen. Clicking places corners, dragging places curve handles, selecting the first point closes the path and Enter finishes an open one. A selects point editing. A Chrome pointer test closes a curved path and drags its Bézier control handle, then verifies that Undo restores the original path geometry and Redo reapplies it. Geometry tests cover scaled path controls and the world position of rotated and flipped paths after bounds change.
+
+Screenshots for these interactions include `motion-presets.png`, `motion-inspector.png`, `motion-path.png`, `design-pen-path.png`, `pose-sequence.png` and `command-search.png`.

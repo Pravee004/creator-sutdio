@@ -388,9 +388,10 @@ try {
   const video = await download('.webm');
   const videoUrl = origin + '/qa-output/' + encodeURIComponent(video);
   const decoded = await evaluate(
-    `(async()=>{const v=document.createElement('video');v.src=${JSON.stringify(videoUrl)};v.muted=true;await v.play();await new Promise(r=>v.requestVideoFrameCallback(r));const result=[v.videoWidth,v.videoHeight];v.pause();v.removeAttribute('src');v.load();return result})()`,
+    `(async()=>{const v=document.createElement('video');v.src=${JSON.stringify(videoUrl)};v.muted=true;await v.play();await new Promise(r=>v.requestVideoFrameCallback(r));v.playbackRate=8;await new Promise((resolve,reject)=>{v.onended=resolve;v.onerror=()=>reject(Error('Video playback failed'));});const result=[v.videoWidth,v.videoHeight,v.currentTime];v.pause();v.removeAttribute('src');v.load();return result})()`,
   );
-  assert.deepEqual(decoded, [1920, 1080]);
+  assert.deepEqual(decoded.slice(0,2), [1920, 1080]);
+  assert(Math.abs(decoded[2]-14)<0.6,'expected full 14-second video, decoded '+decoded[2]+' s');
   const audioCheck = await evaluate(`(async()=>{
     const audio=new AudioContext();
     try {
@@ -407,7 +408,7 @@ try {
     const packageRoot = join(downloads, folder);
     await mkdir(packageRoot);
     const interactive =
-      "[...document.querySelectorAll('.cs-modal .cs-list-item')].find(r=>r.innerText.includes('Interactive Lesson Package')).querySelector('button')";
+      "[...document.querySelectorAll('.cs-modal .cs-list-item')].find(r=>r.innerText.includes('Interactive Lesson Package'))?.querySelector('button')";
     await wait(interactive + ' && !' + interactive + '.disabled');
     const existing = new Set(await readdir(downloads));
     await evaluate(interactive + '.click()');
