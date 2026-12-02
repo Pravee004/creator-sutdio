@@ -1,0 +1,422 @@
+import type {
+  Action,
+  AssetId,
+  Easing,
+  Ms,
+  ObjectId,
+  PathSegment,
+  Point,
+  PoseId,
+  ProjectDocument,
+  SceneId,
+  Transform,
+} from '../domain/models';
+import { getObjectClip } from './timeline';
+
+export const POSE_RATE_PER_SEC: Record<'slow' | 'normal' | 'fast', number> = {
+  slow: 4,
+  normal: 8,
+  fast: 12,
+};
+
+export const BOUNCE_HZ: Record<'slow' | 'normal' | 'fast', number> = {
+  slow: 1,
+  normal: 2,
+  fast: 3,
+};
+
+export const SHAKE_HZ: Record<'slow' | 'normal' | 'fast', number> = {
+  slow: 3,
+  normal: 6,
+  fast: 9,
+};
+
+export interface EvaluatedHighlight {
+  style: string;
+  color: string;
+  intensity: number;
+  width: number;
+}
+
+export interface EvaluatedObjectState {
+  objectId: ObjectId;
+  visible: boolean;
+  inClipLifetime: boolean;
+  transform: Transform;
+  opacity: number;
+  offsetX: number;
+  offsetY: number;
+  offsetRotationDeg: number;
+  squashX: number;
+  squashY: number;
+  poseId?: PoseId;
+  overrideAssetId?: AssetId;
+  overrideColor?: string;
+  overrideText?: string;
+  highlight?: EvaluatedHighlight;
+}
+
+export interface ActiveEventActionInstance {
+  action: Action;
+  targetObjectId?: ObjectId;
+  startedAtFeedbackMs: Ms;
+  endAtFeedbackMs: Ms;
+  originPosition?: Point;
+}
+
+export function solveCubicBezierEasing(easing: Easing, t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  if (easing === 'linear') return clamped;
+  if (easing === 'hold') return clamped >= 1 ? 1 : 0;
+
+  const [x1, y1, x2, y2] =
+    easing === 'easeIn'
+      ? [0.42, 0, 1, 1]
+      : easing === 'easeOut'
+      ? [0, 0, 0.58, 1]
+      : [0.42, 0, 0.58, 1];
+
+  // Binary search u in [0,1] such that Bx(u) = clamped
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 16; i++) {
+    const mid = (lo + hi) * 0.5;
+    const inv = 1 - mid;
+    const bx = 3 * inv * inv * mid * x1 + 3 * inv * mid * mid * x2 + mid * mid * mid;
+    if (bx < clamped) lo = mid;
+    else hi = mid;
+  }
+  const u = (lo + hi) * 0.5;
+  const inv = 1 - u;
+  return 3 * inv * inv * u * y1 + 3 * inv * u * u * y2 + u * u * u;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function samplePathPosition(segments: PathSegment[], t: number): { point: Point; angleDeg: number } {
+  const pts: Point[] = [];
+  for (const seg of segments) {
+    if (seg.command.kind === 'M' || seg.command.kind === 'L') {
+      pts.push(seg.command.to);
+    } else if (seg.command.kind === 'Q') {
+      const prev = pts[pts.length - 1] ?? { x: 0, y: 0 };
+      const c = seg.command.control;
+      const to = seg.command.to;
+      for (let s = 1; s <= 8; s++) {
+        const u = s / 8;
+        const inv = 1 - u;
+        pts.push({
+          x: inv * inv * prev.x + 2 * inv * u * c.x + u * u * to.x,
+          y: inv * inv * prev.y + 2 * inv * u * c.y + u * u * to.y,
+        });
+      }
+    } else if (seg.command.kind === 'C') {
+      const prev = pts[pts.length - 1] ?? { x: 0, y: 0 };
+      const { control1: c1, control2: c2, to } = seg.command;
+      for (let s = 1; s <= 12; s++) {
+        const u = s / 12;
+        const inv = 1 - u;
+        pts.push({
+          x: inv ** 3 * prev.x + 3 * inv ** 2 * u * c1.x + 3 * inv * u ** 2 * c2.x + u ** 3 * to.x,
+          y: inv ** 3 * prev.y + 3 * inv ** 2 * u * c1.y + 3 * inv * u ** 2 * c2.y + u ** 3 * to.y,
+        });
+      }
+    }
+  }
+  if (pts.length === 0) return { point: { x: 0, y: 0 }, angleDeg: 0 };
+  if (pts.length === 1) return { point: pts[0]!, angleDeg: 0 };
+
+  const cumLen: number[] = [0];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    total += Math.hypot(pts[i]!.x - pts[i - 1]!.x, pts[i]!.y - pts[i - 1]!.y);
+    cumLen.push(total);
+  }
+  if (total <= 0) return { point: pts[0]!, angleDeg: 0 };
+
+  const targetLen = Math.max(0, Math.min(1, t)) * total;
+  let segIdx = 0;
+  for (let i = 1; i < cumLen.length; i++) {
+    if (cumLen[i]! >= targetLen) {
+      segIdx = i - 1;
+      break;
+    }
+  }
+  const p0 = pts[segIdx]!;
+  const p1 = pts[Math.min(pts.length - 1, segIdx + 1)]!;
+  const segStart = cumLen[segIdx]!;
+  const segLen = Math.max(0.0001, cumLen[Math.min(cumLen.length - 1, segIdx + 1)]! - segStart);
+  const localT = (targetLen - segStart) / segLen;
+  const angleDeg = (Math.atan2(p1.y - p0.y, p1.x - p0.x) * 180) / Math.PI;
+  return {
+    point: { x: lerp(p0.x, p1.x, localT), y: lerp(p0.y, p1.y, localT) },
+    angleDeg,
+  };
+}
+
+function sliceByGraphemes(text: string, progress: number): string {
+  if (progress >= 1) return text;
+  if (progress <= 0) return '';
+  if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
+    const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    const parts = Array.from(seg.segment(text), (s) => s.segment);
+    const count = Math.floor(parts.length * progress);
+    return parts.slice(0, count).join('');
+  }
+  const arr = Array.from(text);
+  return arr.slice(0, Math.floor(arr.length * progress)).join('');
+}
+
+function applySingleAction(
+  state: EvaluatedObjectState,
+  baseTransform: Transform,
+  action: Action,
+  elapsedMs: Ms,
+  durationMs: Ms,
+  isCompleted: boolean,
+  doc: ProjectDocument
+): void {
+  const rawProgress = durationMs > 0 ? Math.max(0, Math.min(1, elapsedMs / durationMs)) : 1;
+  const easing: Easing =
+    action.schedule.timing.kind === 'range' ? action.schedule.timing.easing : 'linear';
+  const p = solveCubicBezierEasing(easing, rawProgress);
+
+  if (isCompleted && action.endBehavior === 'restore') {
+    return;
+  }
+
+  switch (action.category) {
+    case 'motion': {
+      const spec = action.spec;
+      if (spec.type === 'move') {
+        let destX = state.transform.position.x;
+        let destY = state.transform.position.y;
+        if (spec.destination.kind === 'point') {
+          destX = spec.destination.position.x;
+          destY = spec.destination.position.y;
+        } else if (spec.destination.kind === 'object') {
+          const targetObj = doc.objects[spec.destination.objectId];
+          if (targetObj) {
+            destX = targetObj.transform.position.x + spec.destination.offset.x;
+            destY = targetObj.transform.position.y + spec.destination.offset.y;
+          }
+        } else if (spec.destination.kind === 'direction') {
+          const rad = (spec.destination.angleDeg * Math.PI) / 180;
+          destX += Math.cos(rad) * spec.destination.distance;
+          destY += Math.sin(rad) * spec.destination.distance;
+        }
+        state.transform.position = {
+          x: lerp(state.transform.position.x, destX, p),
+          y: lerp(state.transform.position.y, destY, p),
+        };
+        if (spec.animationId && !isCompleted) {
+          const anim = doc.animations[spec.animationId];
+          if (anim && anim.sequence.length >= 2) {
+            const idx = Math.floor((elapsedMs * POSE_RATE_PER_SEC[anim.speed]) / 1000) % anim.sequence.length;
+            state.poseId = anim.sequence[idx];
+          }
+        }
+      } else if (spec.type === 'rotate') {
+        const sign = spec.direction === 'ccw' ? -1 : 1;
+        const targetRot =
+          spec.mode === 'by' ? state.transform.rotationDeg + sign * spec.angleDeg : spec.angleDeg;
+        state.transform.rotationDeg = lerp(state.transform.rotationDeg, targetRot, p);
+      } else if (spec.type === 'scale') {
+        const targetW = spec.mode === 'by' ? state.transform.size.width * spec.scaleX : baseTransform.size.width * spec.scaleX;
+        const targetH = spec.mode === 'by' ? state.transform.size.height * spec.scaleY : baseTransform.size.height * spec.scaleY;
+        state.transform.size = {
+          width: lerp(state.transform.size.width, targetW, p),
+          height: lerp(state.transform.size.height, targetH, p),
+        };
+      } else if (spec.type === 'flip') {
+        if (p >= 0.5) {
+          if (spec.axis === 'horizontal') state.transform.flipX = !state.transform.flipX;
+          else state.transform.flipY = !state.transform.flipY;
+        }
+      } else if (spec.type === 'returnToPosition') {
+        const dest = spec.targetKind === 'point' && spec.point ? spec.point : baseTransform.position;
+        state.transform.position = {
+          x: lerp(state.transform.position.x, dest.x, p),
+          y: lerp(state.transform.position.y, dest.y, p),
+        };
+      } else if (spec.type === 'bounce' && !isCompleted) {
+        const rate = BOUNCE_HZ[spec.speed];
+        const phase = (elapsedMs * rate) / 1000;
+        if (spec.direction === 'horizontal') {
+          state.offsetX += Math.sin(2 * Math.PI * phase) * spec.distance;
+          if (spec.squashStretch) {
+            const sx = 1 - 0.12 * Math.cos(2 * Math.PI * phase);
+            state.squashX *= sx;
+            state.squashY *= 1 / sx;
+          }
+        } else {
+          const dir = spec.direction === 'down' ? 1 : -1;
+          state.offsetY += dir * Math.abs(Math.sin(Math.PI * phase)) * spec.distance;
+          if (spec.squashStretch) {
+            const sy = 1 - 0.12 * Math.cos(2 * Math.PI * phase);
+            state.squashY *= sy;
+            state.squashX *= 1 / sy;
+          }
+        }
+      } else if (spec.type === 'shake' && !isCompleted) {
+        const rate = SHAKE_HZ[spec.speed];
+        const phase = (elapsedMs * rate) / 1000;
+        const env = Math.min(1, elapsedMs / 50, Math.max(0, (durationMs - elapsedMs) / 100));
+        const val = Math.sin(2 * Math.PI * phase) * spec.distance * env;
+        if (spec.axis === 'horizontal' || spec.axis === 'both') state.offsetX += val;
+        if (spec.axis === 'vertical' || spec.axis === 'both') state.offsetY += val;
+        if (spec.axis === 'rotation') state.offsetRotationDeg += val * 0.5;
+      } else if (spec.type === 'moveAlongPath') {
+        const sampled = samplePathPosition(spec.segments, p);
+        state.transform.position = sampled.point;
+        if (spec.orientToPath) {
+          state.transform.rotationDeg = sampled.angleDeg;
+        }
+      }
+      break;
+    }
+
+    case 'appearance': {
+      const spec = action.spec;
+      if (spec.type === 'show') {
+        state.visible = true;
+        if (spec.transition.kind === 'fade' && !isCompleted) state.opacity *= p;
+        else if (spec.transition.kind === 'scale' && !isCompleted) {
+          const s = lerp(0.05, 1, p);
+          state.squashX *= s;
+          state.squashY *= s;
+        }
+      } else if (spec.type === 'hide') {
+        if (spec.transition.kind === 'fade' && !isCompleted) {
+          state.opacity *= 1 - p;
+          state.visible = p < 1;
+        } else if (isCompleted || spec.transition.kind === 'instant') {
+          state.visible = false;
+        }
+      } else if (spec.type === 'changeOpacity') {
+        state.opacity = lerp(state.opacity, spec.opacity, p);
+      } else if (spec.type === 'changeColor') {
+        if (p >= 0.5 || isCompleted) state.overrideColor = spec.color;
+      } else if (spec.type === 'changeImage') {
+        if (p >= 0.5 || isCompleted) state.overrideAssetId = spec.assetId;
+      } else if (spec.type === 'changePose') {
+        if (p >= 0.5 || isCompleted) state.poseId = spec.poseId;
+      } else if (spec.type === 'changeText') {
+        state.overrideText =
+          spec.transition.kind === 'reveal' ? sliceByGraphemes(spec.text, p) : spec.text;
+      } else if (spec.type === 'highlight' && !isCompleted) {
+        state.highlight = {
+          style: spec.style,
+          color: spec.color,
+          intensity: spec.intensity,
+          width: spec.width ?? 4,
+        };
+      }
+      break;
+    }
+
+    case 'character': {
+      if (!isCompleted) {
+        const anim = doc.animations[action.spec.animationId];
+        if (anim && anim.sequence.length >= 2) {
+          const idx = Math.floor((elapsedMs * POSE_RATE_PER_SEC[anim.speed]) / 1000) % anim.sequence.length;
+          state.poseId = anim.sequence[idx];
+        }
+      }
+      break;
+    }
+
+    default:
+      break;
+  }
+}
+
+export function evaluateSceneVisualState(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  sceneTimeMs: Ms,
+  feedbackTimeMs: Ms = 0,
+  activeEventActions: readonly ActiveEventActionInstance[] = []
+): Partial<Record<ObjectId, EvaluatedObjectState>> {
+  const scene = doc.scenes[sceneId];
+  if (!scene) return {};
+
+  const result: Partial<Record<ObjectId, EvaluatedObjectState>> = {};
+
+  for (const obj of Object.values(doc.objects)) {
+    if (!obj || obj.sceneId !== sceneId) continue;
+    const clip = getObjectClip(doc, obj.id);
+    const inClipLifetime = clip
+      ? sceneTimeMs >= clip.range.startMs && sceneTimeMs < clip.range.endMs
+      : true;
+
+    let poseId: PoseId | undefined;
+    if (obj.kind === 'character') {
+      const charAsset = doc.assets[obj.assetId];
+      poseId = obj.poseOverrideId ?? (charAsset?.kind === 'character' ? charAsset.defaultPoseId : undefined);
+    }
+
+    result[obj.id] = {
+      objectId: obj.id,
+      visible: obj.initiallyVisible && inClipLifetime,
+      inClipLifetime,
+      transform: structuredClone(obj.transform),
+      opacity: obj.opacity,
+      offsetX: 0,
+      offsetY: 0,
+      offsetRotationDeg: 0,
+      squashX: 1,
+      squashY: 1,
+      poseId,
+    };
+  }
+
+  // Apply scheduled actions in deterministic order
+  for (const aid of scene.scheduledActionOrder) {
+    const action = doc.actions[aid];
+    if (!action || !action.enabled || action.target.kind !== 'object') continue;
+    const objId = action.target.objectId;
+    const state = result[objId];
+    const obj = doc.objects[objId];
+    if (!state || !obj || !state.inClipLifetime) continue;
+
+    let localTimeMs = sceneTimeMs;
+    if (action.schedule.kind === 'objectTime') {
+      const clip = getObjectClip(doc, action.schedule.ownerObjectId);
+      if (!clip) continue;
+      localTimeMs = sceneTimeMs - clip.range.startMs;
+    }
+
+    if (action.schedule.timing.kind === 'instant') {
+      if (localTimeMs >= action.schedule.timing.atMs) {
+        applySingleAction(state, obj.transform, action, 1, 1, true, doc);
+      }
+    } else {
+      const { startMs, endMs } = action.schedule.timing.range;
+      if (localTimeMs >= startMs) {
+        const elapsed = Math.min(localTimeMs - startMs, endMs - startMs);
+        const duration = Math.max(1, endMs - startMs);
+        const isCompleted = localTimeMs >= endMs;
+        applySingleAction(state, obj.transform, action, elapsed, duration, isCompleted, doc);
+      }
+    }
+  }
+
+  // Apply event feedback overlays (highest priority)
+  for (const inst of activeEventActions) {
+    const targetId = inst.targetObjectId ?? (inst.action.target.kind === 'object' ? inst.action.target.objectId : undefined);
+    if (!targetId) continue;
+    const state = result[targetId];
+    const obj = doc.objects[targetId];
+    if (!state || !obj) continue;
+
+    const elapsed = Math.max(0, feedbackTimeMs - inst.startedAtFeedbackMs);
+    const duration = Math.max(1, inst.endAtFeedbackMs - inst.startedAtFeedbackMs);
+    const isCompleted = feedbackTimeMs >= inst.endAtFeedbackMs;
+    applySingleAction(state, obj.transform, inst.action, elapsed, duration, isCompleted, doc);
+  }
+
+  return result;
+}

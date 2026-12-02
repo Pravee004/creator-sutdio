@@ -1,0 +1,88 @@
+.cs-color-picker {
+  position: relative;
+
+  &__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--cs-space-2);
+    min-block-size: 28px;
+  }
+
+  &__label {
+    font-size: var(--cs-text-control);
+    color: var(--cs-text-secondary);
+  }
+
+  &__controls {
+    display: flex;
+    align-items: center;
+    gap: var(--cs-space-1);
+    background: var(--cs-bg-input);
+    border: 1px solid var(--cs-border);
+    border-radius: var(--cs-radius-sm);
+    padding: 2px 6px;
+    block-size: var(--cs-control-height-sm);
+  }
+
+  &__swatch-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid var(--cs-border-strong);
+    border-radius: 3px;
+    background: transparent;
+  }
+
+  &__hex {
+    inline-size: 62px;
+    border: none;
+    background: transparent;
+    color: var(--cs-text);
+    font-size: var(--cs-text-control);
+    outline: none;
+  }
+
+  &__native {
+    inline-size: 20px;
+    block-size: 20px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  &__popover {
+    margin-block-start: var(--cs-space-1);
+    padding: var(--cs-space-2);
+    background: var(--cs-bg-elevated);
+    border: 1px solid var(--cs-border);
+    border-radius: var(--cs-radius-md);
+    box-shadow: var(--cs-shadow-popover);
+  }
+
+  &__swatches {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: var(--cs-space-1);
+  }
+
+  &__tile {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px;
+    border: 1px solid transparent;
+    border-radius: var(--cs-radius-sm);
+    background: transparent;
+
+    &:hover {
+      border-color: var(--cs-border-strong);
+    }
+
+    &--active {
+      border-color: var(--cs-accent-strong);
+    }
+  }
+}

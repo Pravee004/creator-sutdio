@@ -1,0 +1,239 @@
+import React from 'react';
+import type {
+  ProjectDocument,
+  SceneObject,
+  Transform,
+  RuntimeSession,
+} from '../../domain/models';
+import type { EvaluatedObjectState } from '../../engines/actions';
+import { formatDisplayValue, readValueRef } from '../../engines/data';
+import { ArtworkSvgNodes } from './ArtworkRenderer';
+import { useMediaSource } from './useMediaSource';
+
+export function SceneObjectContent({
+  doc,
+  obj,
+  ev,
+  transform,
+  session,
+}: {
+  doc: ProjectDocument;
+  obj: SceneObject;
+  ev?: EvaluatedObjectState;
+  transform: Transform;
+  session?: RuntimeSession;
+}) {
+  const asset =
+    obj.kind === 'image'
+      ? doc.assets[ev?.overrideAssetId ?? obj.assetId]
+      : undefined;
+  const mediaUrl = useMediaSource(
+    asset?.kind === 'image' ? asset.source.blobId : undefined,
+  );
+  const { x, y } = transform.position;
+  const { width, height } = transform.size;
+  const cx = x + width / 2;
+  const cy = y + height / 2;
+  let content: React.ReactNode = null;
+
+  if (obj.kind === 'character') {
+    const charAsset = doc.assets[obj.assetId];
+    const poseId =
+      ev?.poseId ??
+      obj.poseOverrideId ??
+      (charAsset?.kind === 'character' ? charAsset.defaultPoseId : undefined);
+    const pose = poseId ? doc.poses[poseId] : undefined;
+    const artwork = pose
+      ? doc.artworks[pose.artworkId]
+      : charAsset?.kind === 'character'
+        ? doc.artworks[charAsset.originalArtworkId]
+        : undefined;
+    if (artwork) {
+      content = (
+        <svg
+          x={x}
+          y={y}
+          width={width}
+          height={height}
+          viewBox={`0 0 ${artwork.artboard.width} ${artwork.artboard.height}`}
+        >
+          <ArtworkSvgNodes artwork={artwork} />
+        </svg>
+      );
+    }
+  } else if (obj.kind === 'artwork') {
+    const artAsset = doc.assets[ev?.overrideAssetId ?? obj.assetId];
+    const artwork =
+      artAsset?.kind === 'artwork'
+        ? doc.artworks[artAsset.artworkId]
+        : undefined;
+    if (artwork) {
+      content = (
+        <svg
+          x={x}
+          y={y}
+          width={width}
+          height={height}
+          viewBox={`0 0 ${artwork.artboard.width} ${artwork.artboard.height}`}
+        >
+          <ArtworkSvgNodes artwork={artwork} />
+        </svg>
+      );
+    }
+  } else if (obj.kind === 'shape') {
+    const fill =
+      ev?.overrideColor ??
+      (obj.appearance.fills[0]?.paint.kind === 'solid'
+        ? obj.appearance.fills[0].paint.color
+        : '#8B7CF6');
+    const stroke =
+      obj.appearance.strokes[0]?.paint.kind === 'solid'
+        ? obj.appearance.strokes[0].paint.color
+        : 'none';
+    const sw = obj.appearance.strokes[0]?.width ?? 0;
+    if (obj.geometry.kind === 'ellipse') {
+      content = (
+        <ellipse
+          cx={cx}
+          cy={cy}
+          rx={width / 2}
+          ry={height / 2}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={sw}
+        />
+      );
+    } else if (obj.geometry.kind === 'rectangle') {
+      content = (
+        <rect
+          x={x}
+          y={y}
+          width={width}
+          height={height}
+          rx={obj.geometry.radius}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={sw}
+        />
+      );
+    } else if (obj.geometry.kind === 'star') {
+      const pts: string[] = [];
+      const spikes = obj.geometry.points;
+      const outerR = Math.min(width, height) / 2;
+      const innerR = outerR * obj.geometry.innerRatio;
+      for (let i = 0; i < spikes * 2; i++) {
+        const r = i % 2 === 0 ? outerR : innerR;
+        const a = (Math.PI / spikes) * i - Math.PI / 2;
+        pts.push(`${cx + Math.cos(a) * r},${cy + Math.sin(a) * r}`);
+      }
+      content = (
+        <polygon
+          points={pts.join(' ')}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={sw}
+        />
+      );
+    } else if (obj.geometry.kind === 'polygon') {
+      const pts = obj.geometry.points
+        .map((p) => `${x + p.x},${y + p.y}`)
+        .join(' ');
+      content = (
+        <polygon points={pts} fill={fill} stroke={stroke} strokeWidth={sw} />
+      );
+    }
+  } else if (obj.kind === 'text') {
+    const fill =
+      ev?.overrideColor ??
+      (obj.appearance.fills[0]?.paint.kind === 'solid'
+        ? obj.appearance.fills[0].paint.color
+        : '#1E293B');
+    const textStr = ev?.overrideText ?? obj.text;
+    content = (
+      <text
+        x={
+          obj.style.align === 'left'
+            ? x
+            : obj.style.align === 'right'
+              ? x + width
+              : cx
+        }
+        y={cy}
+        textAnchor={
+          obj.style.align === 'left'
+            ? 'start'
+            : obj.style.align === 'right'
+              ? 'end'
+              : 'middle'
+        }
+        dominantBaseline="central"
+        fontFamily={obj.style.fontFamily}
+        fontSize={obj.style.fontSize}
+        fontWeight={obj.style.fontWeight}
+        fill={fill}
+      >
+        {textStr.split('\n').map((line,index,lines)=><tspan key={index} x={obj.style.align==='left'?x:obj.style.align==='right'?x+width:cx}
+          dy={index?obj.style.fontSize*obj.style.lineHeight:-(lines.length-1)*obj.style.fontSize*obj.style.lineHeight/2}>{line||'\u00a0'}</tspan>)}
+      </text>
+    );
+  } else if (obj.kind === 'dataDisplay') {
+    const fill =
+      obj.appearance.fills[0]?.paint.kind === 'solid'
+        ? obj.appearance.fills[0].paint.color
+        : '#312E81';
+    const value = session ? readValueRef(obj.binding, doc, session) : undefined;
+    const initial =
+      obj.binding.kind === 'variable'
+        ? doc.variables[obj.binding.variableId]?.initial
+        : undefined;
+    const displayVal = formatDisplayValue(
+      value?.ok ? value.value : initial,
+      obj.format.prefix,
+      obj.format.suffix,
+    );
+    content = (
+      <text
+        x={
+          obj.style.align === 'right'
+            ? x + width
+            : obj.style.align === 'left'
+              ? x
+              : cx
+        }
+        y={cy}
+        textAnchor={
+          obj.style.align === 'right'
+            ? 'end'
+            : obj.style.align === 'left'
+              ? 'start'
+              : 'middle'
+        }
+        dominantBaseline="central"
+        fontFamily={obj.style.fontFamily}
+        fontSize={obj.style.fontSize}
+        fontWeight={obj.style.fontWeight}
+        fill={fill}
+      >
+        {displayVal}
+      </text>
+    );
+  } else if (obj.kind === 'image' && mediaUrl) {
+    content = (
+      <image
+        href={mediaUrl}
+        x={x}
+        y={y}
+        width={width}
+        height={height}
+        preserveAspectRatio={
+          obj.fit === 'stretch'
+            ? 'none'
+            : obj.fit === 'fill'
+              ? 'xMidYMid slice'
+              : 'xMidYMid meet'
+        }
+      />
+    );
+  }
+  return content;
+}

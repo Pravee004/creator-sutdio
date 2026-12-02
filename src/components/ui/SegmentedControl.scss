@@ -1,0 +1,44 @@
+.cs-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  background: var(--cs-bg-input);
+  border: 1px solid var(--cs-border);
+  border-radius: var(--cs-radius-md);
+  gap: 2px;
+
+  &--sm {
+    block-size: var(--cs-control-height-sm);
+  }
+
+  &--md {
+    block-size: var(--cs-control-height);
+  }
+
+  &__item {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--cs-space-1);
+    flex: 1;
+    block-size: 100%;
+    padding-inline: var(--cs-space-2);
+    border: none;
+    border-radius: var(--cs-radius-sm);
+    background: transparent;
+    color: var(--cs-text-secondary);
+    font-size: var(--cs-text-control);
+    font-weight: 500;
+    white-space: nowrap;
+    transition: background var(--cs-transition-fast), color var(--cs-transition-fast);
+
+    &:hover {
+      color: var(--cs-text);
+    }
+
+    &--active {
+      background: var(--cs-bg-selected);
+      color: var(--cs-accent-strong);
+    }
+  }
+}

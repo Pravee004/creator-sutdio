@@ -1,0 +1,176 @@
+import { create } from 'zustand';
+import type {
+  ActionId,
+  ActivityId,
+  ClipId,
+  Ms,
+  ObjectId,
+  SceneId,
+  Transform,
+  WorkspacePreferences,
+} from '../domain/models';
+import { DEFAULT_PREFERENCES, LocalStoragePreferencesRepository } from '../adapters/storage/indexedDbRepo';
+
+export type ScenePanelKey =
+  | 'scenes'
+  | 'layers'
+  | 'assets'
+  | 'activities'
+  | 'data'
+  | 'properties'
+  | 'mapping';
+
+export type DesignPanelKey = 'artworkLayers' | 'properties' | 'colors' | 'artboard' | 'poses';
+
+export type SceneToolId =
+  | 'select'
+  | 'directSelect'
+  | 'text'
+  | 'shape'
+  | 'line'
+  | 'crop'
+  | 'hand'
+  | 'zoom';
+
+export interface EditorSessionState {
+  mode: 'scene' | 'design';
+  activeSceneId: SceneId | null;
+  selectedObjectIds: ObjectId[];
+  selectedActivityId: ActivityId | null;
+  selectedClipId: ClipId | null;
+  selectedActionId: ActionId | null;
+  selectedInteractionState: 'before' | 'correct' | 'incorrect' | 'hint' | 'completed';
+  activeToolId: SceneToolId;
+  activeShapeKind: 'rectangle' | 'ellipse' | 'polygon' | 'star';
+  leftPanel: ScenePanelKey;
+  leftPanelCollapsed: boolean;
+  mappingExpanded: boolean;
+  timeline: { kind: 'scene' } | { kind: 'object'; objectId: ObjectId };
+  timelineCollapsed: boolean;
+  playheadMs: Ms;
+  viewport: { x: number; y: number; zoom: number };
+  transientTransforms: Partial<Record<ObjectId, Transform>>;
+  preferences: WorkspacePreferences;
+  canvasPickRequest: {
+    label: string;
+    onPickObject?: (objectId: ObjectId) => void;
+    onPickPoint?: (x: number, y: number) => void;
+  } | null;
+
+  setMode: (mode: 'scene' | 'design') => void;
+  setActiveScene: (sceneId: SceneId) => void;
+  selectObjects: (objectIds: ObjectId[], additive?: boolean) => void;
+  selectActivity: (activityId: ActivityId | null) => void;
+  selectClip: (clipId: ClipId | null) => void;
+  selectAction: (actionId: ActionId | null) => void;
+  setInteractionState: (state: EditorSessionState['selectedInteractionState']) => void;
+  setActiveTool: (tool: SceneToolId) => void;
+  setActiveShapeKind: (kind: EditorSessionState['activeShapeKind']) => void;
+  setLeftPanel: (panel: ScenePanelKey) => void;
+  toggleLeftPanelCollapsed: () => void;
+  setMappingExpanded: (expanded: boolean) => void;
+  openObjectTimeline: (objectId: ObjectId) => void;
+  closeObjectTimeline: () => void;
+  toggleTimelineCollapsed: () => void;
+  setPlayheadMs: (ms: Ms) => void;
+  setViewport: (viewport: Partial<{ x: number; y: number; zoom: number }>) => void;
+  setTransientTransform: (objectId: ObjectId, transform: Transform | null) => void;
+  clearTransientTransforms: () => void;
+  updatePreferences: (patch: Partial<WorkspacePreferences>) => void;
+  startCanvasPick: (req: EditorSessionState['canvasPickRequest']) => void;
+  cancelCanvasPick: () => void;
+}
+
+const prefsRepo = new LocalStoragePreferencesRepository();
+
+export const useEditorStore = create<EditorSessionState>((set, get) => ({
+  mode: 'scene',
+  activeSceneId: null,
+  selectedObjectIds: [],
+  selectedActivityId: null,
+  selectedClipId: null,
+  selectedActionId: null,
+  selectedInteractionState: 'before',
+  activeToolId: 'select',
+  activeShapeKind: 'rectangle',
+  leftPanel: 'scenes',
+  leftPanelCollapsed: false,
+  mappingExpanded: false,
+  timeline: { kind: 'scene' },
+  timelineCollapsed: false,
+  playheadMs: 0,
+  viewport: { x: 0, y: 0, zoom: 0.45 },
+  transientTransforms: {},
+  preferences: typeof window !== 'undefined' ? prefsRepo.load() : { ...DEFAULT_PREFERENCES },
+  canvasPickRequest: null,
+
+  setMode: (mode) => set({ mode }),
+
+  setActiveScene: (sceneId) =>
+    set({
+      activeSceneId: sceneId,
+      selectedObjectIds: [],
+      selectedActivityId: null,
+      selectedClipId: null,
+      selectedActionId: null,
+      timeline: { kind: 'scene' },
+      playheadMs: 0,
+    }),
+
+  selectObjects: (objectIds, additive = false) => {
+    const current = get().selectedObjectIds;
+    const next = additive
+      ? Array.from(new Set([...current, ...objectIds]))
+      : objectIds;
+    set({
+      selectedObjectIds: next,
+      selectedActivityId: next.length > 0 ? null : get().selectedActivityId,
+      selectedActionId: null,
+      leftPanel: next.length > 0 ? 'properties' : get().leftPanel,
+      leftPanelCollapsed: next.length > 0 ? false : get().leftPanelCollapsed,
+    });
+  },
+
+  selectActivity: (activityId) =>
+    set({
+      selectedActivityId: activityId,
+      selectedObjectIds: [],
+      selectedActionId: null,
+      leftPanel: activityId ? 'properties' : get().leftPanel,
+      leftPanelCollapsed: activityId ? false : get().leftPanelCollapsed,
+    }),
+
+  selectClip: (clipId) => set({ selectedClipId: clipId }),
+  selectAction: (actionId) => set(actionId ? { selectedActionId: actionId, leftPanel: 'properties', leftPanelCollapsed: false } : { selectedActionId: null }),
+  setInteractionState: (selectedInteractionState) => set({ selectedInteractionState }),
+  setActiveTool: (activeToolId) => set({ activeToolId }),
+  setActiveShapeKind: (activeShapeKind) => set({ activeShapeKind }),
+  setLeftPanel: (leftPanel) => set({ leftPanel, leftPanelCollapsed: false }),
+  toggleLeftPanelCollapsed: () => set((s) => ({ leftPanelCollapsed: !s.leftPanelCollapsed })),
+  setMappingExpanded: (mappingExpanded) => set({ mappingExpanded }),
+  openObjectTimeline: (objectId) => set({ timeline: { kind: 'object', objectId }, timelineCollapsed: false }),
+  closeObjectTimeline: () => set({ timeline: { kind: 'scene' } }),
+  toggleTimelineCollapsed: () => set((s) => ({ timelineCollapsed: !s.timelineCollapsed })),
+  setPlayheadMs: (ms) => set({ playheadMs: Math.max(0, Math.round(ms)) }),
+  setViewport: (patch) => set((s) => ({ viewport: { ...s.viewport, ...patch } })),
+
+  setTransientTransform: (objectId, transform) =>
+    set((s) => {
+      const next = { ...s.transientTransforms };
+      if (transform) next[objectId] = transform;
+      else delete next[objectId];
+      return { transientTransforms: next };
+    }),
+
+  clearTransientTransforms: () => set({ transientTransforms: {} }),
+
+  updatePreferences: (patch) =>
+    set((s) => {
+      const next = { ...s.preferences, ...patch };
+      prefsRepo.save(next);
+      return { preferences: next };
+    }),
+
+  startCanvasPick: (canvasPickRequest) => set({ canvasPickRequest }),
+  cancelCanvasPick: () => set({ canvasPickRequest: null }),
+}));

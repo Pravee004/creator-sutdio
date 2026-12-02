@@ -1,0 +1,13 @@
+// Canopy Studio — Typography Tokens (05-DESIGN-SYSTEM.md)
+:root {
+  --cs-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans Tamil', 'Kohinoor Tamil', system-ui, sans-serif;
+  --cs-font-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+
+  --cs-text-project-title: 15px;
+  --cs-text-panel-heading: 14px;
+  --cs-text-section-heading: 13px;
+  --cs-text-label: 13px;
+  --cs-text-control: 12px;
+  --cs-text-meta: 11px;
+  --cs-text-dialog-title: 18px;
+}

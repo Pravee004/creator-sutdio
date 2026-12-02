@@ -1,0 +1,48 @@
+.cs-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cs-space-2);
+  min-block-size: 28px;
+  cursor: pointer;
+
+  &--disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  &__label {
+    font-size: var(--cs-text-control);
+    color: var(--cs-text-secondary);
+  }
+
+  &__track {
+    position: relative;
+    inline-size: 32px;
+    block-size: 18px;
+    padding: 2px;
+    border: 1px solid var(--cs-border);
+    border-radius: 999px;
+    background: var(--cs-bg-input);
+    transition: background var(--cs-transition-fast);
+
+    &--on {
+      background: var(--cs-accent);
+      border-color: var(--cs-accent);
+    }
+  }
+
+  &__thumb {
+    display: block;
+    inline-size: 12px;
+    block-size: 12px;
+    border-radius: 50%;
+    background: var(--cs-text);
+    transition: transform var(--cs-transition-fast);
+  }
+
+  &__track--on &__thumb {
+    transform: translateX(14px);
+    background: var(--cs-on-accent);
+  }
+}

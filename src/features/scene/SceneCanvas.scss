@@ -1,0 +1,112 @@
+.cs-canvas-area {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+  background: var(--cs-bg-canvas);
+  position: relative;
+
+  &--empty {
+    align-items: center;
+    justify-content: center;
+    color: var(--cs-text-secondary);
+  }
+}
+
+.cs-canvas-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cs-space-2);
+  block-size: var(--cs-toolbar-height);
+  padding-inline: var(--cs-space-3);
+  background: var(--cs-bg-panel);
+  border-block-end: 1px solid var(--cs-border);
+  flex-shrink: 0;
+  overflow-x: auto;
+
+  &__group {
+    display: flex;
+    align-items: center;
+    gap: var(--cs-space-1);
+  }
+
+  &__select {
+    block-size: 26px;
+    padding-inline: 6px;
+    background: var(--cs-bg-input);
+    border: 1px solid var(--cs-border);
+    border-radius: var(--cs-radius-sm);
+    color: var(--cs-text);
+    font-size: var(--cs-text-control);
+  }
+
+  &__zoom {
+    min-inline-size: 42px;
+    text-align: center;
+    font-size: var(--cs-text-control);
+    color: var(--cs-text-secondary);
+  }
+}
+
+.cs-canvas-pick-banner {
+  position: absolute;
+  inset-block-start: calc(var(--cs-toolbar-height) + 8px);
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: var(--cs-space-3);
+  padding: var(--cs-space-2) var(--cs-space-3);
+  background: var(--cs-bg-elevated);
+  border: 1px solid var(--cs-accent);
+  border-radius: var(--cs-radius-md);
+  box-shadow: var(--cs-shadow-popover);
+  font-size: var(--cs-text-control);
+}
+
+.cs-canvas-stage {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: var(--cs-space-4);
+}
+
+.cs-canvas-artboard-wrap {
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+  border: 1px solid var(--cs-border-strong);
+  flex-shrink: 0;
+}
+
+.cs-canvas-svg {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  user-select: none;
+}
+
+.cs-canvas-obj {
+  cursor: move;
+}
+
+.cs-canvas-caption {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 20px 0;
+  color: var(--cs-text-secondary);
+  font-size: var(--cs-text-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.cs-canvas-stage {
+  padding: clamp(16px, 2vw, 32px);
+  touch-action: none;
+}
+.cs-motion-path { pointer-events:none; fill:none; stroke:var(--cs-accent); stroke-dasharray:5 3; stroke-width:1.75; vector-effect:non-scaling-stroke; }
+.cs-canvas-text-editor { display:block; width:100%; height:100%; resize:none; border:1px solid var(--cs-accent); background:var(--cs-bg-input); color:var(--cs-text); margin:0; padding:0; }

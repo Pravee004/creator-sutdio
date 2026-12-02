@@ -1,0 +1,37 @@
+// Canopy Studio — Color Tokens (05-DESIGN-SYSTEM.md)
+:root {
+  --cs-bg-workspace: #14141C;
+  --cs-bg-canvas: #101017;
+  --cs-bg-panel: #1C1C26;
+  --cs-bg-elevated: #242430;
+  --cs-bg-input: #181820;
+  --cs-bg-hover: #2C2C3A;
+  --cs-bg-selected: #3D3459;
+
+  --cs-border: #343440;
+  --cs-border-strong: #505063;
+
+  --cs-accent: #8B7CF6;
+  --cs-accent-hover: #A192FF;
+  --cs-accent-strong: #B6A5FF;
+  --cs-on-accent: #14141C;
+
+  --cs-text: #F2F2F5;
+  --cs-text-secondary: #9B9BAA;
+  --cs-text-muted: #6F6F80;
+
+  --cs-focus: #B6A5FF;
+
+  --cs-success: #56B89D;
+  --cs-warning: #E5B65D;
+  --cs-danger: #E57373;
+  --cs-info: #91B7F8;
+
+  --cs-clip-visual: #51447C;
+  --cs-clip-interactive: #66532E;
+  --cs-clip-audio: #305B54;
+  --cs-clip-label: #F2F2F5;
+  --cs-playhead: #B6A5FF;
+
+  color-scheme: dark;
+}

@@ -1,0 +1,44 @@
+.cs-numeric {
+  display: flex;
+  align-items: center;
+  block-size: var(--cs-control-height-sm);
+  padding-inline: var(--cs-space-2);
+  gap: var(--cs-space-1);
+  background: var(--cs-bg-input);
+  border: 1px solid var(--cs-border);
+  border-radius: var(--cs-radius-sm);
+  min-inline-size: 0;
+
+  &:focus-within {
+    border-color: var(--cs-accent);
+  }
+
+  &--mixed &__input {
+    color: var(--cs-text-muted);
+  }
+
+  &__label {
+    font-size: var(--cs-text-meta);
+    color: var(--cs-text-secondary);
+    cursor: ew-resize;
+    user-select: none;
+    flex-shrink: 0;
+  }
+
+  &__input {
+    flex: 1;
+    min-inline-size: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--cs-text);
+    font-size: var(--cs-text-control);
+    text-align: end;
+  }
+
+  &__unit {
+    font-size: var(--cs-text-meta);
+    color: var(--cs-text-muted);
+    flex-shrink: 0;
+  }
+}
