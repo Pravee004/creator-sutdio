@@ -299,7 +299,7 @@ export const TimelineShell: React.FC = () => {
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isScrubPlaying, durationMs, timelineLoop, setPlayheadMs]);
+  }, [isScrubPlaying, durationMs, timelineLoop, setPlayheadMs, setIsScrubPlaying]);
 
   if (!doc || !activeSceneId || !doc.scenes[activeSceneId]) return null;
 
