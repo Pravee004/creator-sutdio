@@ -392,7 +392,7 @@ export const AnimationPickerPopover: React.FC<AnimationPickerPopoverProps> = ({
           ))
         )}
 
-        {object.kind === 'character' && (
+        {(object.kind === 'character' || object.kind === 'artwork' || object.kind === 'image') && (
           <div className="anim-picker__group">
             <div className="anim-picker__group-title">Character Sequences</div>
             {charAnims.map((anim) => (

@@ -26,9 +26,13 @@ import { createId } from '../../domain/ids';
 import type { ObjectId, SceneObject, Transform } from '../../domain/models';
 import { useProjectStore } from '../../application/projectStore';
 import { useEditorStore, type SceneToolId } from '../../application/editorStore';
-import { evaluateSceneVisualState } from '../../engines/actions';
+import { evaluateSceneBackdropPose, evaluateSceneVisualState } from '../../engines/actions';
 import { compileScene } from '../../engines/timeline';
-import { commitPropertyValue } from './panels/propertyKeyframeAdapter';
+import {
+  commitTransformProperties,
+  hasPropertyKeyframes,
+  type TransformPropertyKey,
+} from './panels/propertyKeyframeAdapter';
 import { SceneObjectContent } from '../../components/render/SceneObjectContent';
 import { ArtworkSvgNodes } from '../../components/render/ArtworkRenderer';
 import {
@@ -163,9 +167,11 @@ export const SceneCanvas: React.FC = () => {
     const svg = svgRef.current;
     if (!svg) return { x: 0, y: 0 };
     const rect = svg.getBoundingClientRect();
+    const w = rect.width > 0 ? rect.width : canvasW;
+    const h = rect.height > 0 ? rect.height : canvasH;
     return {
-      x: ((clientX - rect.left) / rect.width) * canvasW,
-      y: ((clientY - rect.top) / rect.height) * canvasH,
+      x: ((clientX - rect.left) / w) * canvasW,
+      y: ((clientY - rect.top) / h) * canvasH,
     };
   };
 
@@ -338,22 +344,41 @@ export const SceneCanvas: React.FC = () => {
 
     selectObjects(activeIds);
 
-    const startPt = clientToWorld(e.clientX, e.clientY);
+    const clientToParentSpace = (parentEl: Element | null, clientX: number, clientY: number) => {
+      if (parentEl && 'getScreenCTM' in parentEl) {
+        const ctm = (parentEl as SVGGraphicsElement).getScreenCTM();
+        if (ctm) {
+          const pt = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
+          return { x: pt.x, y: pt.y };
+        }
+      }
+      return clientToWorld(clientX, clientY);
+    };
+
+    const parentEl = e.currentTarget.parentElement;
+    const startPt = clientToParentSpace(parentEl, e.clientX, e.clientY);
     const startTransforms = activeIds
-      .map((id) => ({ id, t: structuredClone(doc.objects[id]?.transform) }))
-      .filter((item): item is { id: ObjectId; t: Transform } => Boolean(item.t));
+      .map((id) => {
+        const base = evaluated[id]?.transform ?? doc.objects[id]?.transform;
+        return base ? { id, t: structuredClone(base) } : null;
+      })
+      .filter((item): item is { id: ObjectId; t: Transform } => Boolean(item));
 
     let moved = false;
+    let cancelled = false;
 
     const onMove = (ev: PointerEvent) => {
-      const curPt = clientToWorld(ev.clientX, ev.clientY);
+      const curPt = clientToParentSpace(parentEl, ev.clientX, ev.clientY);
       let dx = curPt.x - startPt.x;
       let dy = curPt.y - startPt.y;
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
 
-      // Center snapping for primary object
+      // Center snapping for primary top-level object
       const primary = startTransforms[0];
-      if (primary) {
+      const isGrouped = primary
+        ? Object.values(doc.objects).some((o) => o?.kind === 'group' && o.childIds.includes(primary.id))
+        : false;
+      if (primary && !isGrouped) {
         const nextCx = primary.t.position.x + dx + primary.t.size.width / 2;
         const nextCy = primary.t.position.y + dy + primary.t.size.height / 2;
         let guideX: number | undefined;
@@ -381,103 +406,355 @@ export const SceneCanvas: React.FC = () => {
       }
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('keydown', onKeyDown);
       setSnapGuide(null);
+      clearTransientTransforms();
+    };
 
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        cancelled = true;
+        cleanup();
+      }
+    };
+
+    const onUp = () => {
+      if (cancelled) return;
+      const latestTransients = useEditorStore.getState().transientTransforms;
       if (moved) {
-        const latestTransients = useEditorStore.getState().transientTransforms;
-        const ids: ObjectId[] = [];
-        const transforms: Transform[] = [];
-        for (const item of startTransforms) {
-          const t = latestTransients[item.id];
-          if (t) {
-            ids.push(item.id);
-            transforms.push(t);
-          }
-        }
-        if (ids.length > 0) {
-          const isAutoKey = useEditorStore.getState().autoKeyframe;
-          if (isAutoKey) {
-            for (let i = 0; i < ids.length; i++) {
-              const oid = ids[i]!;
-              const obj = doc.objects[oid];
-              const nextT = transforms[i]!;
-              const startItem = startTransforms.find((s) => s.id === oid);
-              if (obj && startItem) {
-                commitPropertyValue(
-                  doc,
-                  activeSceneId,
-                  obj,
-                  'position',
-                  JSON.stringify(nextT.position),
-                  JSON.stringify(startItem.t.position),
-                  playheadMs,
-                  true,
-                  () => dispatch({ type: 'transformObjects', objectIds: [oid], transforms: [nextT] }),
-                  dispatch
-                );
-              }
-            }
-          } else {
-            dispatch({ type: 'transformObjects', objectIds: ids, transforms });
-          }
+        const isAutoKey = useEditorStore.getState().autoKeyframe;
+        const commitItems = startTransforms
+          .map((startItem) => {
+            const obj = doc.objects[startItem.id];
+            const nextT = latestTransients[startItem.id];
+            if (!obj || !nextT) return null;
+            return {
+              obj,
+              preTransform: startItem.t,
+              nextTransform: nextT,
+              changedProps: { position: true },
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+        if (commitItems.length > 0) {
+          commitTransformProperties(
+            doc,
+            activeSceneId,
+            commitItems,
+            playheadMs,
+            isAutoKey,
+            dispatch,
+            'Move objects'
+          );
         }
       }
-      clearTransientTransforms();
+      cleanup();
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('keydown', onKeyDown);
   };
 
   const handleResizePointerDown = (
     obj: SceneObject,
-    corner: 'nw' | 'ne' | 'sw' | 'se',
+    handle: 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w',
     e: React.PointerEvent
   ) => {
     e.stopPropagation();
-    const startPt = clientToWorld(e.clientX, e.clientY);
-    const orig = structuredClone(obj.transform);
+    const item = compiled?.visualItems.find((it) => it.objectId === obj.id);
+    if (obj.editorLocked || (item && doc.tracks[item.trackId]?.editorLocked)) return;
+
+    const parentEl: Element | null = e.currentTarget.closest('.cs-canvas-obj')?.parentElement ?? null;
+    const toParent = (clientX: number, clientY: number) => {
+      if (parentEl && 'getScreenCTM' in parentEl) {
+        const ctm = (parentEl as unknown as SVGGraphicsElement).getScreenCTM();
+        if (ctm) {
+          const pt = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
+          return { x: pt.x, y: pt.y };
+        }
+      }
+      return clientToWorld(clientX, clientY);
+    };
+
+    const startPt = toParent(e.clientX, e.clientY);
+    const orig = structuredClone(evaluated[obj.id]?.transform ?? obj.transform);
+    const isCorner = handle === 'nw' || handle === 'ne' || handle === 'sw' || handle === 'se';
+    const hasScaleKeys = hasPropertyKeyframes(doc, activeSceneId, obj.id, 'scale');
+    const hasSizeKeys =
+      hasPropertyKeyframes(doc, activeSceneId, obj.id, 'width') ||
+      hasPropertyKeyframes(doc, activeSceneId, obj.id, 'height');
+    const mode: 'scale' | 'size' = isCorner
+      ? hasSizeKeys && !hasScaleKeys
+        ? 'size'
+        : e.altKey && !hasScaleKeys
+          ? 'size'
+          : 'scale'
+      : hasScaleKeys && !hasSizeKeys
+        ? 'scale'
+        : 'size';
+
+    const rotRad = (orig.rotationDeg * Math.PI) / 180;
+    const cosR = Math.cos(rotRad);
+    const sinR = Math.sin(rotRad);
+    const origSx = orig.scale?.x ?? 1;
+    const origSy = orig.scale?.y ?? 1;
+    const origW = orig.size.width;
+    const origH = orig.size.height;
+
+    let moved = false;
+    let cancelled = false;
+    let changedProps: Partial<Record<TransformPropertyKey, boolean>> = {};
 
     const onMove = (ev: PointerEvent) => {
-      const cur = clientToWorld(ev.clientX, ev.clientY);
-      const dx = cur.x - startPt.x;
-      const dy = cur.y - startPt.y;
-      let { x, y } = orig.position;
-      let { width, height } = orig.size;
+      const cur = toParent(ev.clientX, ev.clientY);
+      const dxWorld = cur.x - startPt.x;
+      const dyWorld = cur.y - startPt.y;
+      if (Math.abs(dxWorld) > 1 || Math.abs(dyWorld) > 1) moved = true;
 
-      if (corner.includes('e')) width = Math.max(20, orig.size.width + dx);
-      if (corner.includes('s')) height = Math.max(20, orig.size.height + dy);
-      if (corner.includes('w')) {
-        width = Math.max(20, orig.size.width - dx);
-        x = orig.position.x + (orig.size.width - width);
-      }
-      if (corner.includes('n')) {
-        height = Math.max(20, orig.size.height - dy);
-        y = orig.position.y + (orig.size.height - height);
-      }
+      const dxLocal = dxWorld * cosR + dyWorld * sinR;
+      const dyLocal = -dxWorld * sinR + dyWorld * cosR;
 
-      setTransientTransform(obj.id, {
-        ...orig,
-        position: { x: Math.round(x), y: Math.round(y) },
-        size: { width: Math.round(width), height: Math.round(height) },
-      });
+      const { scaleLinked, dimLinked } = useEditorStore.getState();
+
+      if (mode === 'scale') {
+        const effSx = Math.abs(origSx) > 1e-4 ? origSx : 1;
+        const effSy = Math.abs(origSy) > 1e-4 ? origSy : 1;
+        const signX = origSx < 0 ? -1 : 1;
+        const signY = origSy < 0 ? -1 : 1;
+        let nextAbsSx = Math.abs(origSx);
+        let nextAbsSy = Math.abs(origSy);
+
+        const dirX = handle.includes('e') ? 1 : handle.includes('w') ? -1 : 0;
+        const dirY = handle.includes('s') ? 1 : handle.includes('n') ? -1 : 0;
+
+        if (dirX !== 0) {
+          nextAbsSx = Math.max(0.05, Math.abs(origSx) + (dirX * dxLocal) / Math.max(16, origW));
+        }
+        if (dirY !== 0) {
+          nextAbsSy = Math.max(0.05, Math.abs(origSy) + (dirY * dyLocal) / Math.max(16, origH));
+        }
+
+        const proportional = isCorner ? (ev.shiftKey ? !scaleLinked : scaleLinked) : false;
+        if (proportional && dirX !== 0 && dirY !== 0) {
+          const rx = nextAbsSx / Math.abs(effSx);
+          const ry = nextAbsSy / Math.abs(effSy);
+          const ratio = Math.abs(rx - 1) >= Math.abs(ry - 1) ? rx : ry;
+          nextAbsSx = Math.max(0.05, Math.abs(origSx) * ratio);
+          nextAbsSy = Math.max(0.05, Math.abs(origSy) * ratio);
+        }
+
+        const nextSx = Math.round(signX * nextAbsSx * 1000) / 1000;
+        const nextSy = Math.round(signY * nextAbsSy * 1000) / 1000;
+
+        // Keep opposite corner/edge anchored by shifting center half the visual size delta
+        const dVisW = (nextAbsSx - Math.abs(origSx)) * origW;
+        const dVisH = (nextAbsSy - Math.abs(origSy)) * origH;
+        const shiftLocalX = dirX * (dVisW / 2);
+        const shiftLocalY = dirY * (dVisH / 2);
+        const shiftWorldX = shiftLocalX * cosR - shiftLocalY * sinR;
+        const shiftWorldY = shiftLocalX * sinR + shiftLocalY * cosR;
+        const posMoved = Math.abs(shiftWorldX) > 1e-4 || Math.abs(shiftWorldY) > 1e-4;
+        const nextX = posMoved ? Math.round(orig.position.x + shiftWorldX) : orig.position.x;
+        const nextY = posMoved ? Math.round(orig.position.y + shiftWorldY) : orig.position.y;
+
+        changedProps = {
+          scale: true,
+          ...(posMoved ? { position: true } : {}),
+        };
+
+        setTransientTransform(obj.id, {
+          ...orig,
+          position: { x: nextX, y: nextY },
+          scale: { x: nextSx, y: nextSy },
+        });
+      } else {
+        const safeSx = Math.abs(origSx) > 1e-4 ? Math.abs(origSx) : 1;
+        const safeSy = Math.abs(origSy) > 1e-4 ? Math.abs(origSy) : 1;
+        const dWLocal = dxLocal / safeSx;
+        const dHLocal = dyLocal / safeSy;
+
+        let width = origW;
+        let height = origH;
+        const dirX = handle.includes('e') ? 1 : handle.includes('w') ? -1 : 0;
+        const dirY = handle.includes('s') ? 1 : handle.includes('n') ? -1 : 0;
+
+        if (dirX !== 0) width = Math.max(16, origW + dirX * dWLocal);
+        if (dirY !== 0) height = Math.max(16, origH + dirY * dHLocal);
+
+        const proportional = dimLinked || (isCorner && ev.shiftKey);
+        if (proportional) {
+          const aspect = origH > 0 ? origW / origH : 1;
+          if (dirX !== 0 && (dirY === 0 || Math.abs(width - origW) >= Math.abs(height - origH))) {
+            height = Math.max(16, width / aspect);
+          } else if (dirY !== 0) {
+            width = Math.max(16, height * aspect);
+          }
+        }
+
+        const roundedW = Math.round(width);
+        const roundedH = Math.round(height);
+        const dW = roundedW - origW;
+        const dH = roundedH - origH;
+        const anchorShiftX = handle.includes('w') ? -dW * safeSx : 0;
+        const anchorShiftY = handle.includes('n') ? -dH * safeSy : 0;
+        const shiftWorldX = anchorShiftX * cosR - anchorShiftY * sinR;
+        const shiftWorldY = anchorShiftX * sinR + anchorShiftY * cosR;
+        const posMoved = Math.abs(shiftWorldX) > 1e-4 || Math.abs(shiftWorldY) > 1e-4;
+        const nextX = posMoved ? Math.round(orig.position.x + shiftWorldX) : orig.position.x;
+        const nextY = posMoved ? Math.round(orig.position.y + shiftWorldY) : orig.position.y;
+
+        changedProps = {
+          ...(roundedW !== origW ? { width: true } : {}),
+          ...(roundedH !== origH ? { height: true } : {}),
+          ...(posMoved ? { position: true } : {}),
+        };
+
+        setTransientTransform(obj.id, {
+          ...orig,
+          position: { x: nextX, y: nextY },
+          size: { width: roundedW, height: roundedH },
+        });
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('keydown', onKeyDown);
+      clearTransientTransforms();
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        cancelled = true;
+        cleanup();
+      }
     };
 
     const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      if (cancelled) return;
       const finalT = useEditorStore.getState().transientTransforms[obj.id];
-      if (finalT) {
-        dispatch({ type: 'transformObjects', objectIds: [obj.id], transforms: [finalT] });
+      if (moved && finalT) {
+        const isAutoKey = useEditorStore.getState().autoKeyframe;
+        commitTransformProperties(
+          doc,
+          activeSceneId,
+          [
+            {
+              obj,
+              preTransform: orig,
+              nextTransform: finalT,
+              changedProps,
+            },
+          ],
+          playheadMs,
+          isAutoKey,
+          dispatch,
+          mode === 'scale' ? 'Scale object' : 'Resize object'
+        );
       }
-      clearTransientTransforms();
+      cleanup();
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('keydown', onKeyDown);
+  };
+
+  const handleRotatePointerDown = (obj: SceneObject, e: React.PointerEvent) => {
+    e.stopPropagation();
+    const item = compiled?.visualItems.find((it) => it.objectId === obj.id);
+    if (obj.editorLocked || (item && doc.tracks[item.trackId]?.editorLocked)) return;
+
+    const parentEl: Element | null = e.currentTarget.closest('.cs-canvas-obj')?.parentElement ?? null;
+    const toParent = (clientX: number, clientY: number) => {
+      if (parentEl && 'getScreenCTM' in parentEl) {
+        const ctm = (parentEl as unknown as SVGGraphicsElement).getScreenCTM();
+        if (ctm) {
+          const pt = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
+          return { x: pt.x, y: pt.y };
+        }
+      }
+      return clientToWorld(clientX, clientY);
+    };
+
+    const orig = structuredClone(evaluated[obj.id]?.transform ?? obj.transform);
+    const cx = orig.position.x + orig.size.width / 2;
+    const cy = orig.position.y + orig.size.height / 2;
+    const startPt = toParent(e.clientX, e.clientY);
+    let prevAngle = (Math.atan2(startPt.y - cy, startPt.x - cx) * 180) / Math.PI;
+    let accumulatedDelta = 0;
+    let moved = false;
+    let cancelled = false;
+
+    const onMove = (ev: PointerEvent) => {
+      const curPt = toParent(ev.clientX, ev.clientY);
+      const curAngle = (Math.atan2(curPt.y - cy, curPt.x - cx) * 180) / Math.PI;
+      const stepDelta = ((curAngle - prevAngle + 540) % 360) - 180;
+      prevAngle = curAngle;
+      accumulatedDelta += stepDelta;
+      if (Math.abs(accumulatedDelta) > 0.2) moved = true;
+
+      let nextRot = orig.rotationDeg + accumulatedDelta;
+      if (ev.shiftKey) {
+        nextRot = Math.round(nextRot / 15) * 15;
+      } else {
+        nextRot = Math.round(nextRot * 10) / 10;
+      }
+
+      setTransientTransform(obj.id, {
+        ...orig,
+        rotationDeg: nextRot,
+      });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('keydown', onKeyDown);
+      clearTransientTransforms();
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        cancelled = true;
+        cleanup();
+      }
+    };
+
+    const onUp = () => {
+      if (cancelled) return;
+      const finalT = useEditorStore.getState().transientTransforms[obj.id];
+      if (moved && finalT) {
+        const isAutoKey = useEditorStore.getState().autoKeyframe;
+        commitTransformProperties(
+          doc,
+          activeSceneId,
+          [
+            {
+              obj,
+              preTransform: orig,
+              nextTransform: finalT,
+              changedProps: { rotation: true },
+            },
+          ],
+          playheadMs,
+          isAutoKey,
+          dispatch,
+          'Rotate object'
+        );
+      }
+      cleanup();
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('keydown', onKeyDown);
   };
 
   const renderSceneObject = (obj: SceneObject) => {
@@ -550,21 +827,44 @@ export const SceneCanvas: React.FC = () => {
               stroke="var(--cs-accent)"
               strokeWidth={3}
             />
-            {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => {
-              const hx = corner.includes('e') ? x + width : x;
-              const hy = corner.includes('s') ? y + height : y;
+            <line
+              x1={cx}
+              y1={y}
+              x2={cx}
+              y2={y - 28}
+              stroke="var(--cs-accent)"
+              strokeWidth={2}
+            />
+            <circle
+              cx={cx}
+              cy={y - 32}
+              r={7}
+              fill="var(--cs-text)"
+              stroke="var(--cs-accent)"
+              strokeWidth={2.5}
+              className="cs-selection-box__rotate-handle"
+              data-handle="rotate"
+              aria-label="Rotate object"
+              onPointerDown={(e) => handleRotatePointerDown(obj, e)}
+            />
+            {(['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const).map((handle) => {
+              const hx = handle.includes('e') ? x + width : handle.includes('w') ? x : cx;
+              const hy = handle.includes('s') ? y + height : handle.includes('n') ? y : cy;
               return (
                 <rect
-                  key={corner}
-                  x={hx - 8}
-                  y={hy - 8}
-                  width={16}
-                  height={16}
+                  key={handle}
+                  x={hx - 7}
+                  y={hy - 7}
+                  width={14}
+                  height={14}
                   rx={3}
                   fill="var(--cs-text)"
                   stroke="var(--cs-accent)"
-                  strokeWidth={3}
-                  onPointerDown={(e) => handleResizePointerDown(obj, corner, e)}
+                  strokeWidth={2.5}
+                  className={`cs-selection-box__handle cs-selection-box__handle--${handle}`}
+                  data-handle={handle}
+                  aria-label={`Resize ${handle}`}
+                  onPointerDown={(e) => handleResizePointerDown(obj, handle, e)}
                 />
               );
             })}
@@ -580,7 +880,15 @@ export const SceneCanvas: React.FC = () => {
     .filter((o): o is SceneObject => Boolean(o));
 
   const bgAsset = scene.background.kind === 'asset' ? doc.assets[scene.background.assetId] : undefined;
-  const bgArtwork = bgAsset?.kind === 'artwork' ? doc.artworks[bgAsset.artworkId] : undefined;
+  const bgPoseId = evaluateSceneBackdropPose(doc, activeSceneId, playheadMs);
+  const bgPose = bgPoseId ? doc.poses[bgPoseId] : undefined;
+  const bgArtwork = bgPose?.artworkId
+    ? doc.artworks[bgPose.artworkId]
+    : bgAsset?.kind === 'artwork'
+      ? doc.artworks[bgAsset.artworkId]
+      : bgAsset?.kind === 'character'
+        ? doc.artworks[bgAsset.originalArtworkId]
+        : undefined;
 
   const tools: { id: SceneToolId; label: string; icon: React.ReactNode }[] = [
     { id: 'select', label: 'Select (V)', icon: <MousePointer2 size={15} /> },
@@ -923,8 +1231,8 @@ export const SceneCanvas: React.FC = () => {
             {scene.background.kind === 'solid' ? (
               <rect x={0} y={0} width={canvasW} height={canvasH} fill={scene.background.color} />
             ) : bgArtwork ? (
-              <svg x={0} y={0} width={canvasW} height={canvasH} viewBox={`0 0 ${bgArtwork.artboard.width} ${bgArtwork.artboard.height}`} preserveAspectRatio="xMidYMid slice">
-                <ArtworkSvgNodes artwork={bgArtwork} />
+              <svg key={`${bgArtwork.id}:${bgArtwork.revision}`} x={0} y={0} width={canvasW} height={canvasH} viewBox={`0 0 ${bgArtwork.artboard.width} ${bgArtwork.artboard.height}`} preserveAspectRatio="xMidYMid slice">
+                <ArtworkSvgNodes key={`${bgArtwork.id}:${bgArtwork.revision}`} artwork={bgArtwork} />
               </svg>
             ) : (
               <rect x={0} y={0} width={canvasW} height={canvasH} fill="#F8FAFC" />

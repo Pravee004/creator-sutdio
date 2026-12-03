@@ -3,6 +3,7 @@ import { useProjectStore } from '../../application/projectStore';
 import { useEditorStore } from '../../application/editorStore';
 import { useDesignDraftStore } from '../../application/designDraftStore';
 import { getEffectiveSceneDuration } from '../../engines/timeline';
+import { deleteTimelineSelection } from '../scene/timeline/timelineDelete';
 
 const TEXT_OR_NATIVE_SPACE_SELECTOR = [
   'input',
@@ -100,11 +101,41 @@ export function useStudioShortcuts(options?: { onSave?: () => void }): void {
           const step = e.shiftKey ? frameMs * 10 : frameMs;
           const next =
             e.key === 'ArrowRight'
-              ? Math.min(durationMs, editor.playheadMs + step)
+              ? editor.playheadMs + step
               : Math.max(0, editor.playheadMs - step);
           editor.setPlayheadMs(next);
           return;
         }
+      }
+
+      // Delete / Backspace in Scene mode
+      if (!isDesign && doc && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault();
+        deleteTimelineSelection(doc, editor, useProjectStore.getState().dispatch);
+        return;
+      }
+
+      // Escape clears active pick / selection in Scene mode
+      if (!isDesign && e.key === 'Escape') {
+        e.preventDefault();
+        if (editor.canvasPickRequest) {
+          editor.cancelCanvasPick();
+        } else if (editor.selectedKeys.length > 0) {
+          editor.setSelectedKeys([]);
+        } else if (editor.selectedPropertyTrack) {
+          editor.selectPropertyTrack(null);
+        } else if (editor.selectedActionId) {
+          editor.selectAction(null);
+        } else if (editor.selectedRuleId) {
+          editor.selectRule(null);
+        } else if (editor.selectedClipId) {
+          editor.selectClip(null);
+        } else if (editor.selectedActivityId) {
+          editor.selectActivity(null);
+        } else if (editor.selectedObjectIds.length > 0) {
+          editor.selectObjects([]);
+        }
+        return;
       }
 
       // Tool shortcuts

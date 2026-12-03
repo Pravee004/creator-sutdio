@@ -3,6 +3,21 @@
   outline-offset: 2px;
 }
 
+.cs-bottom-area,
+.cs-timeline,
+.cs-left-panel,
+.cs-panel-content,
+.property-panel,
+.cs-canvas-area,
+.cs-canvas-stage,
+.cs-motion-row-header,
+.cs-motion-lane {
+  &:focus,
+  &:focus-visible {
+    outline: none;
+  }
+}
+
 .cs-sr-only {
   position: absolute;
   inline-size: 1px;

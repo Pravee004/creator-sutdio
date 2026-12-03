@@ -148,6 +148,8 @@
 
   &__lanes {
     flex: 1;
+    display: flex;
+    flex-direction: column;
     overflow: auto;
     position: relative;
     background: var(--cs-bg-workspace);
@@ -156,6 +158,7 @@
   &__ruler {
     position: relative;
     block-size: 28px;
+    flex-shrink: 0;
     border-block-end: 1px solid var(--cs-border);
     background: var(--cs-bg-elevated);
     cursor: ew-resize;
@@ -183,6 +186,8 @@
 
   &__tracks {
     position: relative;
+    flex: 1 0 auto;
+    min-block-size: calc(100% - 28px);
   }
 
   &__grid-line {
@@ -238,10 +243,16 @@
     color: var(--cs-text-muted);
   }
 
+  &__diamond-icon {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+  }
+
   &__record-btn--active {
     color: var(--cs-danger);
 
-    svg {
+    .cs-timeline__diamond-icon {
       fill: currentColor;
     }
   }
@@ -263,7 +274,11 @@
   }
 
   &--selected {
-    background: var(--cs-bg-selected);
+    background: color-mix(in srgb, var(--cs-accent) 18%, var(--cs-bg-panel));
+  }
+
+  &--parent-selected {
+    background: color-mix(in srgb, var(--cs-accent) 8%, var(--cs-bg-panel));
   }
 
   &--child {
@@ -367,6 +382,47 @@
     gap: 2px;
     flex-shrink: 0;
   }
+
+  &__value {
+    font-size: 10px;
+    color: var(--cs-text-secondary);
+    font-family: var(--cs-font-mono);
+    margin-inline-end: 2px;
+    white-space: nowrap;
+  }
+
+  &__key-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 18px;
+    block-size: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--cs-radius-sm);
+    background: transparent;
+    cursor: pointer;
+    flex-shrink: 0;
+
+    span {
+      display: block;
+      inline-size: 6px;
+      block-size: 6px;
+      transform: rotate(45deg);
+      border: 1.4px solid var(--cs-text-secondary);
+      background: transparent;
+      transition: background var(--cs-transition-fast), border-color var(--cs-transition-fast);
+    }
+
+    &:hover span {
+      border-color: var(--cs-text);
+    }
+
+    &--active span {
+      background: var(--cs-accent);
+      border-color: var(--cs-accent);
+    }
+  }
 }
 
 .cs-motion-lane {
@@ -374,9 +430,16 @@
   block-size: 27px;
   border-block-end: 1px solid rgba(255, 255, 255, 0.04);
 
+  &--selected {
+    background: color-mix(in srgb, var(--cs-accent) 18%, transparent);
+  }
+
+  &--parent-selected {
+    background: color-mix(in srgb, var(--cs-accent) 8%, transparent);
+  }
+
   &--child {
     border-block-end-color: transparent;
-    background: transparent;
   }
 
   > .cs-clip {
@@ -411,6 +474,12 @@
     border-color: var(--cs-accent);
   }
 
+  &--indefinite {
+    border-inline-end-style: dashed;
+    border-start-end-radius: 0;
+    border-end-end-radius: 0;
+  }
+
   &__trim {
     position: absolute;
     inset-block: -2px;
@@ -443,6 +512,34 @@
   }
 }
 
+.cs-motion-single-bar {
+  position: absolute;
+  inset-block-start: 50%;
+  transform: translate(-50%, -50%);
+  inline-size: 16px;
+  block-size: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  user-select: none;
+
+  span {
+    display: block;
+    inline-size: 9px;
+    block-size: 9px;
+    transform: rotate(45deg);
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1.5px solid var(--cs-border-strong);
+  }
+
+  &--selected span {
+    background: var(--cs-accent);
+    border-color: var(--cs-accent-strong);
+  }
+}
+
 .cs-motion-summary-key {
   position: absolute;
   inset-block-start: 50%;
@@ -469,14 +566,14 @@
     position: absolute;
     inset-block-start: 50%;
     inset-inline: 0;
-    block-size: 1px;
+    block-size: 1.5px;
     transform: translateY(-50%);
     background: rgba(255, 255, 255, 0.24);
   }
 
   &--hold::after {
     background: transparent;
-    border-block-start: 1px dashed rgba(255, 255, 255, 0.28);
+    border-block-start: 1.5px dashed rgba(255, 255, 255, 0.28);
   }
 
   &--spring::after {
@@ -486,13 +583,46 @@
   &:hover::after,
   &--selected::after {
     block-size: 2px;
-    background: var(--cs-accent-strong);
+    background: var(--cs-accent);
+  }
+
+  &--hold.cs-motion-segment--selected::after {
+    background: transparent;
+    border-block-start: 2px dashed var(--cs-accent);
+  }
+}
+
+.cs-motion-easing-pill {
+  position: absolute;
+  inset-block-start: 50%;
+  transform: translate(-50%, -50%);
+  inline-size: 20px;
+  block-size: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--cs-accent);
+  color: var(--cs-on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 3;
+
+  svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  &:hover {
+    background: var(--cs-accent-hover);
   }
 }
 
 .cs-motion-key {
-  inset-block-start: 4px;
-
   &--out span {
     opacity: 0.4;
   }
@@ -506,7 +636,21 @@
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--cs-border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-inline: 8px;
+  overflow: hidden;
   cursor: grab;
+
+  &__label {
+    font-size: 10px;
+    color: var(--cs-text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+  }
 
   &:hover {
     background: rgba(255, 255, 255, 0.11);
@@ -572,6 +716,13 @@
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--cs-text-secondary);
   font-size: 11px;
+  cursor: pointer;
+
+  &--selected {
+    border-color: var(--cs-accent);
+    background: color-mix(in srgb, var(--cs-accent) 18%, var(--cs-bg-selected));
+    color: var(--cs-text);
+  }
 }
 
 .cs-track-header {
@@ -668,13 +819,33 @@
     margin-inline-start: 4px;
   }
 
+  &__trim-left {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    inline-size: 6px;
+    cursor: ew-resize;
+    background: rgba(255, 255, 255, 0.14);
+    opacity: 0;
+    transition: opacity var(--cs-transition-fast);
+  }
+
   &__trim-right {
     position: absolute;
     inset-block: 0;
     inset-inline-end: 0;
     inline-size: 6px;
     cursor: ew-resize;
-    background: rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.14);
+    opacity: 0;
+    transition: opacity var(--cs-transition-fast);
+  }
+
+  &:hover &__trim-left,
+  &:hover &__trim-right,
+  &--selected &__trim-left,
+  &--selected &__trim-right {
+    opacity: 1;
   }
 }
 
@@ -694,12 +865,43 @@
 .cs-track-lane > .cs-clip { height: 20px; bottom: auto; }
 .cs-clip { border-radius: 3px; }
 .cs-timeline-key {
+  position: absolute;
+  inset-block-start: 50%;
+  z-index: 2;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 16px;
+  block-size: 16px;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+
+  span {
+    display: block;
+    inline-size: 8px;
+    block-size: 8px;
+    transform: rotate(45deg);
+    background: var(--cs-bg-workspace);
+    border: 1.5px solid var(--cs-text-secondary);
+  }
+
+  &:hover span,
+  &:focus-visible span {
+    border-color: var(--cs-accent);
+    background: var(--cs-accent);
+  }
+
   &--selected span {
     background: var(--cs-accent);
-    border-color: var(--cs-text);
-    transform: rotate(45deg) scale(1.15);
+    border-color: var(--cs-accent-strong);
+    transform: rotate(45deg) scale(1.1);
   }
-  position:absolute; top:0; z-index:2; transform:translateX(-50%); width:18px; height:18px; background:transparent; border:0; cursor: pointer;
-  span { display:inline-block; width:7px; height:7px; transform:rotate(45deg); background:var(--cs-bg-workspace); border:1.5px solid var(--cs-text-secondary); }
-  &:hover span,&:focus-visible span { border-color: var(--cs-text); background: var(--cs-accent); }
+}
+
+.cs-motion-lane--prop-selected .cs-timeline-key:not(.cs-timeline-key--selected) span {
+  border-color: var(--cs-accent);
 }

@@ -40,6 +40,8 @@ import { DesignWorkspace } from '../design/DesignWorkspace';
 import { LessonPlayer } from '../player/LessonPlayer';
 import { StudioSearch } from './StudioSearch';
 import { useStudioShortcuts } from './useStudioShortcuts';
+import { recoverArtworkFromSourceSvg } from '../../adapters/svg/svgSanitizer';
+import { loadPublicAssetLibrary } from '../scene/panels/assetLibrary';
 const ExportDialog = React.lazy(() => import('./ExportDialog').then(module => ({default:module.ExportDialog})));
 import './StudioWorkspace.scss';
 
@@ -126,6 +128,39 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
         if (!migrated.ok || !migrated.document) {
           setLoadError(migrated.diagnostics.map((d) => d.message).join('; '));
           return;
+        }
+        for (const [aid, art] of Object.entries(migrated.document.artworks)) {
+          if (art?.sourceSvg) {
+            migrated.document.artworks[aid as keyof typeof migrated.document.artworks] =
+              recoverArtworkFromSourceSvg(art);
+          }
+        }
+        const missingLibAssets = Object.values(migrated.document.assets).filter(
+          (a) =>
+            a &&
+            a.kind === 'artwork' &&
+            a.tags.some((t) => t.startsWith('library:')) &&
+            !migrated.document!.artworks[a.artworkId]?.sourceSvg
+        );
+        if (missingLibAssets.length > 0) {
+          const libItems = await loadPublicAssetLibrary();
+          if (cancelled) return;
+          for (const asset of missingLibAssets) {
+            if (!asset || asset.kind !== 'artwork') continue;
+            const libTag = asset.tags.find((t) => t.startsWith('library:'));
+            const libPath = libTag?.slice('library:'.length);
+            const match = libItems.find((item) => item.path === libPath);
+            const existingArt = migrated.document.artworks[asset.artworkId];
+            if (match && existingArt) {
+              migrated.document.artworks[asset.artworkId] = {
+                ...structuredClone(match.artwork),
+                id: existingArt.id,
+                name: existingArt.name,
+                revision: existingArt.revision,
+                registration: existingArt.registration,
+              };
+            }
+          }
         }
         initializedRevRef.current = migrated.document.revision;
         openProject(migrated.document);

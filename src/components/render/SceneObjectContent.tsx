@@ -9,6 +9,8 @@ import type { EvaluatedObjectState } from '../../engines/actions';
 import { formatDisplayValue, readValueRef } from '../../engines/data';
 import { ArtworkSvgNodes } from './ArtworkRenderer';
 import { useMediaSource } from './useMediaSource';
+import { resolveActivePoseId, resolvePoseArtwork } from './poseArtworkResolver';
+import { useEditorStore } from '../../application/editorStore';
 
 interface ObjectLayerProps {
   doc: ProjectDocument;
@@ -30,62 +32,78 @@ export function SceneObjectContent(props:ObjectLayerProps) {
 }
 
 function ObjectLayer({doc,obj,ev,transform,session}:ObjectLayerProps) {
-  const asset =
-    obj.kind === 'image'
+  const manualPoseInspection = useEditorStore((s) =>
+    s.manualPoseInspection?.objectId === obj.id ? s.manualPoseInspection : null
+  );
+  const ownerAsset =
+    obj.kind === 'character' || obj.kind === 'artwork' || obj.kind === 'image'
       ? doc.assets[ev?.overrideAssetId ?? obj.assetId]
       : undefined;
-  const mediaUrl = useMediaSource(
-    asset?.kind === 'image' ? asset.source.blobId : undefined,
-  );
+  const poseId = resolveActivePoseId(doc, obj, ev, manualPoseInspection);
+  const pose = poseId ? doc.poses[poseId] : undefined;
+  const resolved =
+    obj.kind === 'character' || obj.kind === 'artwork' || obj.kind === 'image'
+      ? resolvePoseArtwork(doc, ownerAsset, pose)
+      : undefined;
+  const poseImageBlobId = resolved?.kind === 'image' ? resolved.source.blobId : undefined;
+  const mediaUrl = useMediaSource(poseImageBlobId);
   const { x, y } = transform.position;
   const { width, height } = transform.size;
   const cx = x + width / 2;
   const cy = y + height / 2;
   let content: React.ReactNode = null;
 
-  if (obj.kind === 'character') {
-    const charAsset = doc.assets[obj.assetId];
-    const poseId =
-      ev?.poseId ??
-      obj.poseOverrideId ??
-      (charAsset?.kind === 'character' ? charAsset.defaultPoseId : undefined);
-    const pose = poseId ? doc.poses[poseId] : undefined;
-    const artwork = pose
-      ? doc.artworks[pose.artworkId]
-      : charAsset?.kind === 'character'
-        ? doc.artworks[charAsset.originalArtworkId]
+  if (obj.kind === 'character' || obj.kind === 'artwork' || obj.kind === 'image') {
+    const reg = pose?.registration ?? { x: 0.5, y: 1 };
+    const off = pose?.offset ?? { x: 0, y: 0 };
+    const sc = pose?.scale ?? 1;
+    const rx = x + width * reg.x;
+    const ry = y + height * reg.y;
+    const poseTransform =
+      off.x !== 0 || off.y !== 0 || sc !== 1
+        ? `translate(${off.x} ${off.y}) translate(${rx} ${ry}) scale(${sc}) translate(${-rx} ${-ry})`
         : undefined;
-    if (artwork) {
+    const par = reg.y >= 0.85 ? 'xMidYMax meet' : reg.y <= 0.15 ? 'xMidYMin meet' : 'xMidYMid meet';
+
+    if (resolved?.kind === 'artwork') {
+      const poseArtwork = resolved.artwork;
       content = (
-        <svg
-          aria-label={pose ? obj.name + ' · ' + pose.name : obj.name}
-          x={x}
-          y={y}
-          width={width}
-          height={height}
-          viewBox={`0 0 ${artwork.artboard.width} ${artwork.artboard.height}`}
-        >
-          <ArtworkSvgNodes artwork={artwork} />
-        </svg>
+        <g transform={poseTransform}>
+          <svg
+            key={`${poseArtwork.id}:${poseArtwork.revision}:${poseId ?? 'default'}`}
+            aria-label={pose ? `${obj.name} · ${pose.name}` : obj.name}
+            x={x}
+            y={y}
+            width={width}
+            height={height}
+            viewBox={`0 0 ${poseArtwork.artboard.width} ${poseArtwork.artboard.height}`}
+            preserveAspectRatio={par}
+          >
+            <ArtworkSvgNodes key={`${poseArtwork.id}:${poseArtwork.revision}`} artwork={poseArtwork} />
+          </svg>
+        </g>
       );
-    }
-  } else if (obj.kind === 'artwork') {
-    const artAsset = doc.assets[ev?.overrideAssetId ?? obj.assetId];
-    const artwork =
-      artAsset?.kind === 'artwork'
-        ? doc.artworks[artAsset.artworkId]
-        : undefined;
-    if (artwork) {
+    } else if (resolved?.kind === 'image' && mediaUrl) {
+      const imgPar =
+        obj.kind === 'image' && obj.fit === 'stretch'
+          ? 'none'
+          : obj.kind === 'image' && obj.fit === 'fill'
+            ? 'xMidYMid slice'
+            : pose
+              ? par
+              : 'xMidYMid meet';
       content = (
-        <svg
-          x={x}
-          y={y}
-          width={width}
-          height={height}
-          viewBox={`0 0 ${artwork.artboard.width} ${artwork.artboard.height}`}
-        >
-          <ArtworkSvgNodes artwork={artwork} />
-        </svg>
+        <g transform={poseTransform}>
+          <image
+            key={resolved.source.blobId}
+            href={mediaUrl}
+            x={x}
+            y={y}
+            width={width}
+            height={height}
+            preserveAspectRatio={imgPar}
+          />
+        </g>
       );
     }
   } else if (obj.kind === 'shape') {
@@ -296,23 +314,6 @@ function ObjectLayer({doc,obj,ev,transform,session}:ObjectLayerProps) {
       >
         {displayVal}
       </text>
-    );
-  } else if (obj.kind === 'image' && mediaUrl) {
-    content = (
-      <image
-        href={mediaUrl}
-        x={x}
-        y={y}
-        width={width}
-        height={height}
-        preserveAspectRatio={
-          obj.fit === 'stretch'
-            ? 'none'
-            : obj.fit === 'fill'
-              ? 'xMidYMid slice'
-              : 'xMidYMid meet'
-        }
-      />
     );
   }
   return content;

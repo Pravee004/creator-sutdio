@@ -55,7 +55,7 @@ const scene = namedEntity.extend({
   trackOrder: order, scheduledActionOrder: order, markers: z.array(entity),
 });
 const clip = z.discriminatedUnion('kind', [
-  entity.extend({ kind: z.literal('visual'), trackId: id, objectId: id, range: timeRangeSchema }),
+  entity.extend({ kind: z.literal('visual'), trackId: id, objectId: id, range: timeRangeSchema, indefinite: z.boolean().optional() }),
   entity.extend({ kind: z.literal('interactive'), trackId: id, activityId: id, range: timeRangeSchema }),
   entity.extend({ kind: z.literal('audio'), trackId: id, assetId: id, range: timeRangeSchema,
     settings: z.object({ sourceRange: timeRangeSchema, playbackRate: z.number().positive().finite(),

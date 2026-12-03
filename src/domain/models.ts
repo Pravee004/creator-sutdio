@@ -138,6 +138,9 @@ export interface ArtworkAsset extends AssetBase {
   kind: 'artwork';
   role: 'object' | 'background';
   artworkId: ArtworkId;
+  defaultPoseId?: PoseId;
+  poseIds?: PoseId[];
+  animationIds?: AnimationId[];
 }
 
 export interface CharacterAsset extends AssetBase {
@@ -150,8 +153,12 @@ export interface CharacterAsset extends AssetBase {
 
 export interface ImageAsset extends AssetBase {
   kind: 'image';
+  role?: 'object' | 'character' | 'background';
   source: BlobRef;
   intrinsicSize: Size;
+  defaultPoseId?: PoseId;
+  poseIds?: PoseId[];
+  animationIds?: AnimationId[];
 }
 
 export interface AudioAsset extends AssetBase {
@@ -191,6 +198,7 @@ export type Paint =
       start: Point;
       end: Point;
       opacity: number;
+      units?: 'userSpaceOnUse' | 'objectBoundingBox';
     };
 
 export interface Stroke {
@@ -336,6 +344,7 @@ export interface NodeBase {
   visible: boolean;
   locked: boolean;
   maskNodeId?: NodeId;
+  svgTransform?: string;
 }
 
 export type ArtworkNode = NodeBase &
@@ -355,6 +364,7 @@ export interface ArtworkDocument {
   rootNodeIds: NodeId[];
   nodes: EntityMap<'artworkNode', ArtworkNode>;
   documentColors: { id: string; name: string; color: string }[];
+  sourceSvg?: string;
 }
 
 // --- Character Poses & Animations ---
@@ -365,6 +375,17 @@ export interface CharacterPose {
   name: string;
   artworkId: ArtworkId;
   origin: 'studio' | 'custom';
+  imageSource?: BlobRef;
+  intrinsicSize?: Size;
+  registration?: Point;
+  offset?: Point;
+  scale?: number;
+}
+
+export interface PoseSequenceFrame {
+  id: string;
+  poseId: PoseId;
+  weight: number;
 }
 
 export interface CharacterAnimation {
@@ -373,14 +394,16 @@ export interface CharacterAnimation {
   name: string;
   origin: 'studio' | 'custom';
   sequence: PoseId[];
+  frames?: PoseSequenceFrame[];
   speed: 'slow' | 'normal' | 'fast';
+  playback?: 'repeat';
 }
 
 // --- Scene & Objects ---
 
 export type Background =
   | { kind: 'solid'; color: string }
-  | { kind: 'asset'; assetId: AssetId; fit: 'fit' | 'fill' | 'stretch' };
+  | { kind: 'asset'; assetId: AssetId; fit: 'fit' | 'fill' | 'stretch'; poseOverrideId?: PoseId };
 
 export interface Scene {
   id: SceneId;
@@ -416,8 +439,8 @@ export interface ObjectBase {
 export type SceneObject = ObjectBase &
   (
     | { kind: 'character'; assetId: AssetId; poseOverrideId?: PoseId }
-    | { kind: 'artwork'; assetId: AssetId }
-    | { kind: 'image'; assetId: AssetId; crop?: CropRect; fit: 'fit' | 'fill' | 'stretch' }
+    | { kind: 'artwork'; assetId: AssetId; poseOverrideId?: PoseId }
+    | { kind: 'image'; assetId: AssetId; crop?: CropRect; fit: 'fit' | 'fill' | 'stretch'; poseOverrideId?: PoseId }
     | { kind: 'video'; assetId: AssetId; sourceRange: TimeRange; playbackRate: number; muted: boolean }
     | { kind: 'shape'; geometry: Geometry; appearance: Omit<Appearance, 'opacity'> }
     | { kind: 'text'; text: string; style: TextStyle; appearance: Omit<Appearance, 'opacity'> }
@@ -490,7 +513,7 @@ export interface ClipBase {
 
 export type Clip = ClipBase &
   (
-    | { kind: 'visual'; objectId: ObjectId }
+    | { kind: 'visual'; objectId: ObjectId; indefinite?: boolean }
     | { kind: 'interactive'; activityId: ActivityId }
     | { kind: 'audio'; assetId: AssetId; settings: AudioClipSettings }
   );
@@ -597,7 +620,11 @@ export type AppearanceSpec =
   | { type: 'changePose'; poseId: PoseId; transition: Transition }
   | { type: 'changeText'; text: string; transition: Transition };
 
-export type CharacterSpec = { type: 'playAnimation'; animationId: AnimationId };
+export type CharacterSpec = {
+  type: 'playAnimation';
+  animationId: AnimationId;
+  speedMultiplier?: number;
+};
 
 export type StylePresetCategory =
   | 'basic'

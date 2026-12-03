@@ -335,14 +335,28 @@
     }
 
     &[aria-pressed='true'] {
-      background: var(--cs-bg-selected);
-      border-color: var(--cs-accent);
-      color: var(--cs-accent-strong);
+      background: var(--cs-bg-item-selected, #383838);
+      border-color: transparent;
+      color: var(--cs-text, #E8E8E8);
     }
 
+    .cs-pose-thumb,
     svg {
-      inline-size: 36px;
-      block-size: 32px;
+      inline-size: 40px;
+      block-size: 34px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .cs-pose-thumb svg,
+    .cs-pose-thumb img {
+      inline-size: 100%;
+      block-size: 100%;
+      object-fit: contain;
+      display: block;
     }
 
     span {

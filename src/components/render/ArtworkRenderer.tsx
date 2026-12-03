@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ArtworkDocument, ArtworkNode, Paint } from '../../domain/models';
+import { getCachedScopedSvgContent } from './poseArtworkResolver';
 
 function resolvePaint(paint: Paint | undefined, id: string): string {
   if (!paint) return 'none';
@@ -24,15 +25,16 @@ function gradientDef(
         stopOpacity={stop.opacity}
       />
     ));
+  const isObb = paint.units === 'objectBoundingBox';
   if (paint.kind === 'linearGradient')
     return (
       <linearGradient
         id={id}
-        gradientUnits="userSpaceOnUse"
-        x1={x + paint.start.x}
-        y1={y + paint.start.y}
-        x2={x + paint.end.x}
-        y2={y + paint.end.y}
+        gradientUnits={isObb ? 'objectBoundingBox' : 'userSpaceOnUse'}
+        x1={isObb ? paint.start.x : x + paint.start.x}
+        y1={isObb ? paint.start.y : y + paint.start.y}
+        x2={isObb ? paint.end.x : x + paint.end.x}
+        y2={isObb ? paint.end.y : y + paint.end.y}
       >
         {stops}
       </linearGradient>
@@ -40,9 +42,9 @@ function gradientDef(
   return (
     <radialGradient
       id={id}
-      gradientUnits="userSpaceOnUse"
-      cx={x + paint.start.x}
-      cy={y + paint.start.y}
+      gradientUnits={isObb ? 'objectBoundingBox' : 'userSpaceOnUse'}
+      cx={isObb ? paint.start.x : x + paint.start.x}
+      cy={isObb ? paint.start.y : y + paint.start.y}
       r={Math.max(
         0.001,
         Math.hypot(paint.end.x - paint.start.x, paint.end.y - paint.start.y),
@@ -67,7 +69,28 @@ export const ArtworkSvgNodes: React.FC<ArtworkSvgNodesProps> = ({
   opacity = 1,
 }) => {
   const instanceId = React.useId();
-  const renderNode = (nodeId: ArtworkNode['id']): React.ReactNode => {
+
+  // Render lossless native sanitized SVG when unedited and not in Design node-selection mode
+  if (artwork.sourceSvg && artwork.revision === 1 && !onSelectNode) {
+    const scoped = getCachedScopedSvgContent(artwork, instanceId);
+    if (scoped) {
+      const transform =
+        scoped.translateX !== 0 || scoped.translateY !== 0
+          ? `translate(${scoped.translateX} ${scoped.translateY})`
+          : undefined;
+      return (
+        <g
+          key={`svg-${artwork.id}-${artwork.revision}-${instanceId}`}
+          opacity={opacity}
+          transform={transform}
+          fill={scoped.rootFill}
+          dangerouslySetInnerHTML={{ __html: scoped.innerHtml }}
+        />
+      );
+    }
+  }
+
+  const renderNode = (nodeId: ArtworkNode['id'], depthOpacity = opacity): React.ReactNode => {
     const node = artwork.nodes[nodeId];
     if (!node || !node.visible) return null;
 
@@ -90,10 +113,11 @@ export const ArtworkSvgNodes: React.FC<ArtworkSvgNodesProps> = ({
     const cx = x + width / 2;
     const cy = y + height / 2;
     const rot = node.transform.rotationDeg;
-    const sx = node.transform.flipX ? -1 : 1;
-    const sy = node.transform.flipY ? -1 : 1;
+    const sx = (node.transform.flipX ? -1 : 1) * (node.transform.scale?.x ?? 1);
+    const sy = (node.transform.flipY ? -1 : 1) * (node.transform.scale?.y ?? 1);
 
     const transformParts: string[] = [];
+    if (node.svgTransform) transformParts.push(node.svgTransform);
     if (rot) transformParts.push(`rotate(${rot} ${cx} ${cy})`);
     if (sx !== 1 || sy !== 1)
       transformParts.push(
@@ -115,10 +139,10 @@ export const ArtworkSvgNodes: React.FC<ArtworkSvgNodesProps> = ({
         <g
           key={node.id}
           transform={transform}
-          opacity={node.appearance.opacity}
+          opacity={node.appearance.opacity * depthOpacity}
           onMouseDown={handleMouseDown}
         >
-          {node.childIds.map((cid) => renderNode(cid))}
+          {node.childIds.map((cid) => renderNode(cid, 1))}
         </g>
       );
     }
@@ -218,8 +242,8 @@ export const ArtworkSvgNodes: React.FC<ArtworkSvgNodesProps> = ({
             fillRule={g.fillRule}
             stroke={stroke}
             strokeWidth={strokeWidth}
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            strokeLinecap={strokeEntry?.cap ?? 'round'}
+            strokeLinejoin={strokeEntry?.join ?? 'round'}
           />
         );
       }
@@ -259,7 +283,7 @@ export const ArtworkSvgNodes: React.FC<ArtworkSvgNodesProps> = ({
       <g
         key={node.id}
         transform={transform}
-        opacity={node.appearance.opacity * opacity}
+        opacity={node.appearance.opacity * depthOpacity}
         strokeOpacity={strokeEntry?.paint.opacity}
         onMouseDown={handleMouseDown}
       >
@@ -287,7 +311,7 @@ export const ArtworkSvgNodes: React.FC<ArtworkSvgNodesProps> = ({
     );
   };
 
-  return <g>{artwork.rootNodeIds.map((id) => renderNode(id))}</g>;
+  return <g>{artwork.rootNodeIds.map((id) => renderNode(id, opacity))}</g>;
 };
 
 export interface ArtworkThumbnailProps {
@@ -302,12 +326,15 @@ export const ArtworkThumbnail: React.FC<ArtworkThumbnailProps> = ({
   if (!artwork) return <div className={className} />;
   return (
     <svg
+      key={`thumb-${artwork.id}-${artwork.revision}`}
       className={className}
+      width="100%"
+      height="100%"
       viewBox={`0 0 ${artwork.artboard.width} ${artwork.artboard.height}`}
       preserveAspectRatio="xMidYMid meet"
       aria-hidden="true"
     >
-      <ArtworkSvgNodes artwork={artwork} />
+      <ArtworkSvgNodes key={`${artwork.id}-${artwork.revision}`} artwork={artwork} />
     </svg>
   );
 };

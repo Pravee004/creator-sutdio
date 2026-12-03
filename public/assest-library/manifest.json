@@ -1,0 +1,7 @@
+[
+  { "path": "/assest-library/background/forest.svg", "name": "Forest", "role": "background" },
+  { "path": "/assest-library/objects/apple.svg", "name": "Apple", "role": "object" },
+  { "path": "/assest-library/objects/basket.svg", "name": "Basket", "role": "object" },
+  { "path": "/assest-library/objects/berry.svg", "name": "Berry", "role": "object" },
+  { "path": "/assest-library/objects/mushroom.svg", "name": "Mushroom", "role": "object" }
+]

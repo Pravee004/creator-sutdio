@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useTimelineAudioSync } from '../../player/useTimelineAudioSync';
 import {
   Activity,
   Box,
@@ -6,7 +7,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  Circle,
   ClipboardPaste,
   Copy,
   Eye,
@@ -43,14 +43,16 @@ import {
 import type { ActionId, Easing, KeyframeId, Ms, ObjectId, SceneObject } from '../../../domain/models';
 import { useProjectStore } from '../../../application/projectStore';
 import { useEditorStore } from '../../../application/editorStore';
-import { getEffectiveSceneDuration, getObjectClip } from '../../../engines/timeline';
+import { getEffectiveSceneDuration, getObjectClip, getObjectLocalActions } from '../../../engines/timeline';
+import { evaluateSceneVisualState } from '../../../engines/actions';
 import { getEasingLabel, normalizeEasing } from '../../../engines/easing';
 import { getRulesForActivity } from '../../../engines/events';
 import { EasingEditorPopover } from '../panels/EasingEditorPopover';
 import { AudioWaveform } from '../../../components/render/AudioWaveform';
+import { togglePropertyKeyframe, type TrackableProperty } from '../panels/propertyKeyframeAdapter';
+import { deleteTimelineSelection, getDeletableSelectionInfo } from './timelineDelete';
 import {
   copySelectedKeyframes,
-  deleteSelectedKeyframes,
   moveKeyframeByDelta,
   nextKeyTime,
   pasteKeyframesAtPlayhead,
@@ -134,6 +136,8 @@ export const TimelineShell: React.FC = () => {
   const selectedActivityId = useEditorStore((s) => s.selectedActivityId);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const selectedActionId = useEditorStore((s) => s.selectedActionId);
+  const selectedPropertyTrack = useEditorStore((s) => s.selectedPropertyTrack);
+  const selectedRuleId = useEditorStore((s) => s.selectedRuleId);
   const selectedInteractionState = useEditorStore((s) => s.selectedInteractionState);
   const timelineCollapsed = useEditorStore((s) => s.timelineCollapsed);
   const expandedLayerIds = useEditorStore((s) => s.expandedLayerIds);
@@ -141,6 +145,7 @@ export const TimelineShell: React.FC = () => {
   const isScrubPlaying = useEditorStore((s) => s.timelinePlaying);
   const timelineSnap = useEditorStore((s) => s.timelineSnap);
   const playheadMs = useEditorStore((s) => s.playheadMs);
+  useTimelineAudioSync(doc, activeSceneId, playheadMs, isScrubPlaying);
   const preferences = useEditorStore((s) => s.preferences);
   const autoKeyframe = useEditorStore((s) => s.autoKeyframe);
   const selectedKeys = useEditorStore((s) => s.selectedKeys);
@@ -150,11 +155,12 @@ export const TimelineShell: React.FC = () => {
   const selectActivity = useEditorStore((s) => s.selectActivity);
   const selectClip = useEditorStore((s) => s.selectClip);
   const selectAction = useEditorStore((s) => s.selectAction);
+  const selectPropertyTrack = useEditorStore((s) => s.selectPropertyTrack);
+  const selectRule = useEditorStore((s) => s.selectRule);
   const setInteractionState = useEditorStore((s) => s.setInteractionState);
   const toggleTimelineCollapsed = useEditorStore((s) => s.toggleTimelineCollapsed);
   const toggleLayerExpanded = useEditorStore((s) => s.toggleLayerExpanded);
   const setTimelineLoop = useEditorStore((s) => s.setTimelineLoop);
-  const setIsScrubPlaying = useEditorStore((s) => s.setTimelinePlaying);
   const toggleTimelinePlaying = useEditorStore((s) => s.toggleTimelinePlaying);
   const setTimelineSnap = useEditorStore((s) => s.setTimelineSnap);
   const setPlayheadMs = useEditorStore((s) => s.setPlayheadMs);
@@ -165,6 +171,7 @@ export const TimelineShell: React.FC = () => {
   const setCopiedKeys = useEditorStore((s) => s.setCopiedKeys);
 
   const [dragClip, setDragClip] = useState<{ clipId: string; startMs: Ms; endMs: Ms } | null>(null);
+  const [dragLayerAnim, setDragLayerAnim] = useState<{ objectId: ObjectId; startMs: Ms; endMs: Ms } | null>(null);
   const [dragPreset, setDragPreset] = useState<{ actionId: string; startSceneMs: Ms; endSceneMs: Ms } | null>(null);
   const [dragKey, setDragKey] = useState<{ keyId: KeyframeId; deltaMs: number } | null>(null);
   const [snapGuideMs, setSnapGuideMs] = useState<Ms | null>(null);
@@ -172,6 +179,7 @@ export const TimelineShell: React.FC = () => {
   const easingBtnRef = useRef<HTMLButtonElement | null>(null);
   const [timelineHeightPx, setTimelineHeightPx] = useState(260);
   const [headerWidthPx, setHeaderWidthPx] = useState(210);
+  const [workspaceExtentMs, setWorkspaceExtentMs] = useState(0);
   const [segmentPopover, setSegmentPopover] = useState<{
     anchorEl: HTMLElement;
     actionId: ActionId;
@@ -284,22 +292,23 @@ export const TimelineShell: React.FC = () => {
       last = now;
       const cur = useEditorStore.getState().playheadMs;
       const next = cur + dt;
-      if (next >= durationMs) {
-        if (timelineLoop) {
+      if (timelineLoop) {
+        const loopEnd = Math.max(100, durationMs);
+        if (next >= loopEnd) {
           setPlayheadMs(0);
           rafId = requestAnimationFrame(tick);
-        } else {
-          setPlayheadMs(0);
-          setIsScrubPlaying(false);
+          return;
         }
-        return;
       }
       setPlayheadMs(next);
+      if (next > workspaceExtentMs) {
+        setWorkspaceExtentMs(next + 4000);
+      }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isScrubPlaying, durationMs, timelineLoop, setPlayheadMs, setIsScrubPlaying]);
+  }, [isScrubPlaying, durationMs, timelineLoop, workspaceExtentMs, setPlayheadMs]);
 
   if (!doc || !activeSceneId || !doc.scenes[activeSceneId]) return null;
 
@@ -322,8 +331,11 @@ export const TimelineShell: React.FC = () => {
     const rect = e.currentTarget.getBoundingClientRect();
     const updateFromClient = (clientX: number) => {
       const x = Math.max(0, clientX - rect.left);
-      const ms = Math.min(durationMs, Math.round(x / pxPerMs));
+      const ms = Math.max(0, Math.round(x / pxPerMs));
       setPlayheadMs(ms);
+      if (ms > workspaceExtentMs) {
+        setWorkspaceExtentMs(ms + 2000);
+      }
     };
     updateFromClient(e.clientX);
     const onMove = (ev: PointerEvent) => updateFromClient(ev.clientX);
@@ -335,13 +347,115 @@ export const TimelineShell: React.FC = () => {
     window.addEventListener('pointerup', onUp);
   };
 
+  const startLayerAnimDrag = (
+    layer: TimelineLayerRow,
+    mode: 'move' | 'trimLeft' | 'trimRight',
+    e: React.PointerEvent
+  ) => {
+    e.stopPropagation();
+    selectObjects([layer.objectId]);
+    if (layer.locked || layer.animStartMs === null || layer.animEndMs === null) return;
+
+    const origStart = layer.animStartMs;
+    const origEnd = layer.animEndMs;
+    const origSpan = origEnd - origStart;
+    if ((mode === 'trimLeft' || mode === 'trimRight') && origSpan <= 0) return;
+
+    const startX = e.clientX;
+    let moved = false;
+    let finalStart = origStart;
+    let finalEnd = origEnd;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      if (Math.abs(dx) > 3) moved = true;
+      const delta = Math.round(dx / pxPerMs);
+      if (mode === 'move') {
+        const nextStart = Math.max(0, snapTime(origStart + delta));
+        finalStart = nextStart;
+        finalEnd = nextStart + origSpan;
+      } else if (mode === 'trimLeft') {
+        finalStart = Math.max(0, Math.min(origEnd - 50, snapTime(origStart + delta)));
+        finalEnd = origEnd;
+      } else {
+        finalStart = origStart;
+        finalEnd = Math.max(origStart + 50, snapTime(origEnd + delta));
+      }
+      setDragLayerAnim({ objectId: layer.objectId, startMs: finalStart, endMs: finalEnd });
+      if (finalEnd > workspaceExtentMs) {
+        setWorkspaceExtentMs(finalEnd + 2000);
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      setSnapGuideMs(null);
+      setDragLayerAnim(null);
+      if (!moved || (finalStart === origStart && finalEnd === origEnd)) return;
+
+      const localActions = getObjectLocalActions(doc, activeSceneId, layer.objectId);
+      const mapSceneTime = (sceneT: Ms): Ms => {
+        if (mode === 'move' || origSpan === 0) {
+          return Math.max(0, sceneT + (finalStart - origStart));
+        }
+        const ratio = (sceneT - origStart) / origSpan;
+        return Math.max(0, Math.round(finalStart + ratio * (finalEnd - finalStart)));
+      };
+
+      for (const act of localActions) {
+        const origin = act.schedule.kind === 'objectTime' ? layer.startMs : 0;
+        const mapLocal = (localT: Ms) => Math.max(0, mapSceneTime(origin + localT) - origin);
+        const nextTiming =
+          act.schedule.timing.kind === 'range'
+            ? {
+                ...act.schedule.timing,
+                range: {
+                  startMs: mapLocal(act.schedule.timing.range.startMs),
+                  endMs: Math.max(
+                    mapLocal(act.schedule.timing.range.startMs) + 33,
+                    mapLocal(act.schedule.timing.range.endMs)
+                  ),
+                },
+              }
+            : {
+                ...act.schedule.timing,
+                atMs: mapLocal(act.schedule.timing.atMs),
+              };
+        const nextChannels = act.channelTracks.map((ch) => ({
+          ...ch,
+          keyframes: ch.keyframes.map((k) => ({
+            ...k,
+            timeMs: mapLocal(k.timeMs),
+          })),
+        }));
+        dispatch(
+          {
+            type: 'replaceAction',
+            actionId: act.id,
+            next: {
+              ...act,
+              schedule: { ...act.schedule, timing: nextTiming },
+              channelTracks: nextChannels,
+            },
+          },
+          mode === 'move' ? `Move ${layer.label} animations` : `Retime ${layer.label} animations`
+        );
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   const startClipDrag = (
     clipId: string,
     origStart: Ms,
     origEnd: Ms,
     locked: boolean,
     mode: 'move' | 'trimLeft' | 'trimRight',
-    e: React.PointerEvent
+    e: React.PointerEvent,
+    indefinite?: boolean
   ) => {
     e.stopPropagation();
     if (locked) return;
@@ -374,9 +488,9 @@ export const TimelineShell: React.FC = () => {
       setDragClip(null);
       if (!moved) return;
       if (mode === 'trimRight' && finalEnd !== origEnd) {
-        dispatch({ type: 'trimClip', clipId: clipId as never, range: { startMs: origStart, endMs: finalEnd } });
+        dispatch({ type: 'trimClip', clipId: clipId as never, range: { startMs: origStart, endMs: finalEnd }, indefinite: false });
       } else if (mode === 'trimLeft' && finalStart !== origStart) {
-        dispatch({ type: 'trimClip', clipId: clipId as never, range: { startMs: finalStart, endMs: origEnd } });
+        dispatch({ type: 'trimClip', clipId: clipId as never, range: { startMs: finalStart, endMs: origEnd }, indefinite });
       } else if (mode === 'move' && finalStart !== origStart) {
         dispatch({ type: 'moveClip', clipId: clipId as never, startMs: finalStart });
       }
@@ -400,7 +514,6 @@ export const TimelineShell: React.FC = () => {
     const startX = e.clientX;
     const origLocalStart = timing.range.startMs;
     const origLocalEnd = timing.range.endMs;
-    const maxLocalEnd = Math.max(origLocalEnd, row.clipEndMs - row.clipStartMs);
     let moved = false;
     let finalStart = origLocalStart;
     let finalEnd = origLocalEnd;
@@ -410,7 +523,7 @@ export const TimelineShell: React.FC = () => {
       if (Math.abs(dx) > 3) moved = true;
       const delta = Math.round(dx / pxPerMs);
       if (mode === 'trimRight') {
-        finalEnd = Math.min(maxLocalEnd, Math.max(origLocalStart + 50, snapTime(origLocalEnd + delta)));
+        finalEnd = Math.max(origLocalStart + 50, snapTime(origLocalEnd + delta));
         setDragPreset({
           actionId: row.actionId,
           startSceneMs: row.clipStartMs + origLocalStart,
@@ -425,7 +538,7 @@ export const TimelineShell: React.FC = () => {
         });
       } else {
         const len = origLocalEnd - origLocalStart;
-        finalStart = Math.max(0, Math.min(maxLocalEnd - len, snapTime(origLocalStart + delta)));
+        finalStart = Math.max(0, snapTime(origLocalStart + delta));
         finalEnd = finalStart + len;
         setDragPreset({
           actionId: row.actionId,
@@ -490,8 +603,19 @@ export const TimelineShell: React.FC = () => {
 
   const selectedActivity = selectedActivityId ? doc.activities[selectedActivityId] : undefined;
   const activityRuleBuckets = selectedActivity ? getRulesForActivity(doc, selectedActivity.id) : null;
+  const evaluated = evaluateSceneVisualState(doc, activeSceneId, playheadMs);
+  const deletableInfo = getDeletableSelectionInfo(doc, {
+    activeSceneId,
+    selectedKeys,
+    selectedPropertyTrack,
+    selectedActionId,
+    selectedRuleId,
+    selectedClipId,
+    selectedActivityId,
+    selectedObjectIds,
+  });
 
-  const keyTargetObjectId = selectedObjectIds[0];
+  const keyTargetObjectId = selectedPropertyTrack?.ownerId ?? selectedObjectIds[0];
   const prevKeyMs = keyTargetObjectId
     ? previousKeyTime(doc, activeSceneId, keyTargetObjectId, playheadMs)
     : undefined;
@@ -499,15 +623,24 @@ export const TimelineShell: React.FC = () => {
     ? nextKeyTime(doc, activeSceneId, keyTargetObjectId, playheadMs)
     : undefined;
 
-  const totalWidthPx = Math.max(800, Math.round(durationMs * pxPerMs) + 120);
+  const displayDurationMs = Math.max(
+    durationMs,
+    dragClip?.endMs ?? 0,
+    dragLayerAnim?.endMs ?? 0,
+    dragPreset?.endSceneMs ?? 0,
+    playheadMs,
+    workspaceExtentMs
+  );
+  const totalWidthPx = Math.max(800, Math.round((displayDurationMs + 4000) * pxPerMs));
+  const rulerMaxMs = Math.max(displayDurationMs, Math.ceil(totalWidthPx / pxPerMs));
   const tickStepMs = pxPerMs >= 0.16 ? 500 : pxPerMs >= 0.07 ? 1000 : 2000;
   const minorStepMs = tickStepMs / 4;
   const secondTicks = Array.from(
-    { length: Math.floor(durationMs / tickStepMs) + 1 },
+    { length: Math.floor(rulerMaxMs / tickStepMs) + 1 },
     (_, i) => i * tickStepMs
   );
   const minorTicks = Array.from(
-    { length: Math.floor(durationMs / minorStepMs) + 1 },
+    { length: Math.floor(rulerMaxMs / minorStepMs) + 1 },
     (_, i) => i * minorStepMs
   ).filter((t) => t % tickStepMs !== 0);
 
@@ -547,16 +680,6 @@ export const TimelineShell: React.FC = () => {
       <div
         ref={timelineRef}
         className={`cs-timeline ${timelineCollapsed ? 'cs-timeline--collapsed' : ''}`}
-        tabIndex={-1}
-        onKeyDown={(e) => {
-          if (e.key !== 'Delete' && e.key !== 'Backspace') return;
-          const tag = (e.target as HTMLElement | null)?.tagName;
-          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-          if (selectedKeys.length === 0) return;
-          e.preventDefault();
-          deleteSelectedKeyframes(doc, selectedKeys, dispatch);
-          setSelectedKeys([]);
-        }}
       >
         {!timelineCollapsed && (
           <div
@@ -586,6 +709,7 @@ export const TimelineShell: React.FC = () => {
               type="button"
               className="cs-tool-btn"
               aria-label={isScrubPlaying ? 'Pause timeline scrub' : 'Play timeline scrub'}
+              title={isScrubPlaying ? 'Pause (Space)' : 'Play (Space)'}
               onClick={() => toggleTimelinePlaying()}
             >
               {isScrubPlaying ? <Pause size={14} /> : <Play size={14} />}
@@ -600,7 +724,7 @@ export const TimelineShell: React.FC = () => {
               <SkipForward size={13} />
             </button>
             <span className="cs-timeline__timecode tabular-nums">
-              {formatTimecode(playheadMs)} / {formatTimecode(durationMs)}
+              {formatTimecode(playheadMs)}
             </span>
             <button
               type="button"
@@ -614,7 +738,7 @@ export const TimelineShell: React.FC = () => {
             </button>
             <button
               type="button"
-              className={`cs-tool-btn ${autoKeyframe ? 'cs-timeline__record-btn--active' : ''}`}
+              className={`cs-tool-btn cs-timeline__record-btn ${autoKeyframe ? 'cs-timeline__record-btn--active' : ''}`}
               aria-label={autoKeyframe ? 'Disable auto-keyframe recording' : 'Enable auto-keyframe recording'}
               aria-pressed={autoKeyframe}
               disabled={isScrubPlaying}
@@ -622,12 +746,20 @@ export const TimelineShell: React.FC = () => {
                 isScrubPlaying
                   ? 'Pause playback to toggle auto-keyframe'
                   : autoKeyframe
-                    ? 'Auto-keyframe recording ON'
-                    : 'Auto-keyframe recording OFF'
+                    ? 'Auto-keyframe: On'
+                    : 'Auto-keyframe: Off'
               }
               onClick={() => setAutoKeyframe(!autoKeyframe)}
             >
-              <Circle size={12} />
+              <svg
+                viewBox="0 0 16 16"
+                width="14"
+                height="14"
+                aria-hidden="true"
+                className="cs-timeline__diamond-icon"
+              >
+                <path d="M8 2.25L13.75 8L8 13.75L2.25 8Z" />
+              </svg>
             </button>
             <button
               type="button"
@@ -712,20 +844,18 @@ export const TimelineShell: React.FC = () => {
                 >
                   <Copy size={12} />
                 </button>
-                <button
-                  type="button"
-                  className="cs-tool-btn"
-                  aria-label="Delete selected keyframes"
-                  title="Delete selected keyframes"
-                  onClick={() => {
-                    deleteSelectedKeyframes(doc, selectedKeys, dispatch);
-                    setSelectedKeys([]);
-                  }}
-                >
-                  <Trash2 size={12} />
-                </button>
               </>
             )}
+            <button
+              type="button"
+              className="cs-tool-btn cs-tool-btn--danger"
+              aria-label={deletableInfo.label}
+              title={deletableInfo.label}
+              disabled={!deletableInfo.canDelete}
+              onClick={() => deleteTimelineSelection(doc, useEditorStore.getState(), dispatch)}
+            >
+              <Trash2 size={12} />
+            </button>
             {copiedKeys.length > 0 && keyTargetObjectId && (
               <button
                 type="button"
@@ -753,6 +883,7 @@ export const TimelineShell: React.FC = () => {
               type="button"
               className="cs-tool-btn"
               aria-label="Zoom out timeline"
+              title="Zoom out timeline"
               onClick={() => updatePreferences({ timelineZoom: Math.max(0.04, pxPerMs - 0.03) })}
             >
               <ZoomOut size={14} />
@@ -761,6 +892,7 @@ export const TimelineShell: React.FC = () => {
               type="button"
               className="cs-tool-btn"
               aria-label="Zoom in timeline"
+              title="Zoom in timeline"
               onClick={() => updatePreferences({ timelineZoom: Math.min(0.4, pxPerMs + 0.03) })}
             >
               <ZoomIn size={14} />
@@ -769,7 +901,7 @@ export const TimelineShell: React.FC = () => {
               type="button"
               className="cs-tool-btn"
               aria-label="Fit scene to timeline"
-              title="Fit scene"
+              title="Fit scene to timeline"
               onClick={fitTimelineToWidth}
             >
               <Maximize2 size={13} />
@@ -778,6 +910,7 @@ export const TimelineShell: React.FC = () => {
               type="button"
               className="cs-tool-btn"
               aria-label={timelineCollapsed ? 'Expand timeline' : 'Collapse timeline'}
+              title={timelineCollapsed ? 'Expand timeline' : 'Collapse timeline'}
               onClick={toggleTimelineCollapsed}
             >
               {timelineCollapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -804,7 +937,11 @@ export const TimelineShell: React.FC = () => {
                     const r = item.row;
                     if (r.kind === 'layer') {
                       const layer: TimelineLayerRow = r;
-                      const isSel = selectedObjectIds.includes(layer.objectId);
+                      const isSel =
+                        selectedObjectIds.includes(layer.objectId) &&
+                        !selectedPropertyTrack &&
+                        !selectedActionId &&
+                        !selectedRuleId;
                       const hasChildren = layer.children.length > 0;
                       return (
                         <div
@@ -874,12 +1011,7 @@ export const TimelineShell: React.FC = () => {
                         <div
                           key={audio.id}
                           className={`cs-motion-row-header ${isSel ? 'cs-motion-row-header--selected' : ''}`}
-                          onClick={() => {
-                            selectClip(audio.clipId);
-                            selectObjects([]);
-                            selectActivity(null);
-                            useEditorStore.getState().setLeftPanel('properties');
-                          }}
+                          onClick={() => selectClip(audio.clipId)}
                         >
                           <span className="cs-motion-row-header__chevron" />
                           <Music size={12} className="cs-motion-row-header__icon cs-motion-row-header__icon--audio" />
@@ -924,14 +1056,66 @@ export const TimelineShell: React.FC = () => {
                   }
 
                   const child = item.row;
-                  const isSel = child.kind === 'preset' && selectedActionId === child.actionId;
+                  const isParentSel =
+                    selectedObjectIds.includes(child.ownerId) &&
+                    !selectedPropertyTrack &&
+                    !selectedActionId &&
+                    !selectedRuleId;
+                  const isSel =
+                    (child.kind === 'preset' && selectedActionId === child.actionId) ||
+                    (child.kind === 'property' &&
+                      selectedPropertyTrack?.ownerId === child.ownerId &&
+                      selectedPropertyTrack?.property === child.property) ||
+                    (child.kind === 'interaction' && selectedRuleId === child.ruleId);
+
+                  const ownerObj = doc.objects[child.ownerId];
+                  const evObj = evaluated[child.ownerId];
+                  let propValueReadout: string | null = null;
+                  if (child.kind === 'property' && isSel && ownerObj) {
+                    const t = evObj?.transform ?? ownerObj.transform;
+                    if (child.property === 'position') {
+                      propValueReadout = `${Math.round(t.position.x)}, ${Math.round(t.position.y)}`;
+                    } else if (child.property === 'scale') {
+                      propValueReadout = `${(t.scale?.x ?? 1).toFixed(2)}×`;
+                    } else if (child.property === 'rotation') {
+                      propValueReadout = `${Math.round(t.rotationDeg)}°`;
+                    } else if (child.property === 'opacity') {
+                      propValueReadout = `${Math.round((evObj?.opacity ?? ownerObj.opacity) * 100)}%`;
+                    } else if (child.property === 'width') {
+                      propValueReadout = `${Math.round(t.size.width)}`;
+                    } else if (child.property === 'height') {
+                      propValueReadout = `${Math.round(t.size.height)}`;
+                    }
+                  }
+
+                  const isTrackableProp =
+                    child.kind === 'property' &&
+                    ['position', 'scale', 'rotation', 'width', 'height', 'cornerRadius', 'fill', 'stroke'].includes(
+                      child.property
+                    );
+                  const hasKeyAtPlayhead =
+                    child.kind === 'property' &&
+                    child.keyframes.some((k) => Math.abs(k.sceneTimeMs - playheadMs) <= 10);
+
                   return (
                     <div
                       key={child.id}
-                      className={`cs-motion-row-header cs-motion-row-header--child ${isSel ? 'cs-motion-row-header--selected' : ''}`}
+                      className={`cs-motion-row-header cs-motion-row-header--child ${
+                        isSel
+                          ? 'cs-motion-row-header--selected'
+                          : isParentSel
+                            ? 'cs-motion-row-header--parent-selected'
+                            : ''
+                      }`}
                       onClick={() => {
-                        selectObjects([child.ownerId]);
-                        if (child.kind === 'preset') selectAction(child.actionId);
+                        if (child.kind === 'property') {
+                          selectPropertyTrack({ ownerId: child.ownerId, property: child.property });
+                        } else if (child.kind === 'preset') {
+                          selectObjects([child.ownerId]);
+                          selectAction(child.actionId);
+                        } else if (child.kind === 'interaction') {
+                          selectRule(child.ruleId, child.ownerId);
+                        }
                       }}
                     >
                       {child.kind === 'preset' ? (
@@ -944,6 +1128,50 @@ export const TimelineShell: React.FC = () => {
                       <span className="cs-motion-row-header__label" title={child.label}>
                         {child.label}
                       </span>
+                      {propValueReadout && (
+                        <span className="cs-motion-row-header__value tabular-nums">{propValueReadout}</span>
+                      )}
+                      {isTrackableProp && ownerObj && (
+                        <button
+                          type="button"
+                          className={`cs-motion-row-header__key-btn ${
+                            hasKeyAtPlayhead ? 'cs-motion-row-header__key-btn--active' : ''
+                          }`}
+                          title={
+                            hasKeyAtPlayhead
+                              ? `Remove ${child.label} keyframe at playhead`
+                              : `Add ${child.label} keyframe at playhead`
+                          }
+                          aria-label={`Toggle ${child.label} keyframe at playhead`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const t = evObj?.transform ?? ownerObj.transform;
+                            const val =
+                              child.property === 'position'
+                                ? JSON.stringify(t.position)
+                                : child.property === 'scale'
+                                  ? JSON.stringify(t.scale ?? { x: 1, y: 1 })
+                                  : child.property === 'rotation'
+                                    ? t.rotationDeg
+                                    : child.property === 'width'
+                                      ? t.size.width
+                                      : child.property === 'height'
+                                        ? t.size.height
+                                        : 0;
+                            togglePropertyKeyframe(
+                              doc,
+                              activeSceneId,
+                              ownerObj,
+                              child.property as TrackableProperty,
+                              val,
+                              playheadMs,
+                              dispatch
+                            );
+                          }}
+                        >
+                          <span />
+                        </button>
+                      )}
                     </div>
                   );
                 })
@@ -963,7 +1191,14 @@ export const TimelineShell: React.FC = () => {
               className="cs-timeline__lanes"
               ref={tracksAreaRef}
               onScroll={(e) => {
-                if (headersRef.current) headersRef.current.scrollTop = e.currentTarget.scrollTop;
+                const el = e.currentTarget;
+                if (headersRef.current) headersRef.current.scrollTop = el.scrollTop;
+                if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 200) {
+                  const nextExtent = Math.ceil((el.scrollLeft + el.clientWidth + 600) / pxPerMs);
+                  if (nextExtent > workspaceExtentMs) {
+                    setWorkspaceExtentMs(nextExtent);
+                  }
+                }
               }}
             >
               <div
@@ -1005,46 +1240,62 @@ export const TimelineShell: React.FC = () => {
                   if (item.kind === 'root') {
                     const r = item.row;
                     if (r.kind === 'layer') {
-                      const effRange =
-                        dragClip && dragClip.clipId === r.clipId
-                          ? { startMs: dragClip.startMs, endMs: dragClip.endMs }
-                          : { startMs: r.startMs, endMs: r.endMs };
-                      const left = Math.round(effRange.startMs * pxPerMs);
-                      const width = Math.max(20, Math.round((effRange.endMs - effRange.startMs) * pxPerMs));
-                      const isSel = selectedObjectIds.includes(r.objectId);
+                      const isSel =
+                        selectedObjectIds.includes(r.objectId) &&
+                        !selectedPropertyTrack &&
+                        !selectedActionId &&
+                        !selectedRuleId;
+                      const isDraggingAnim = dragLayerAnim && dragLayerAnim.objectId === r.objectId;
+                      const effStart = isDraggingAnim ? dragLayerAnim.startMs : r.animStartMs;
+                      const effEnd = isDraggingAnim ? dragLayerAnim.endMs : r.animEndMs;
+                      const hasAnim = effStart !== null && effEnd !== null;
+                      const isSinglePoint = hasAnim && effEnd === effStart;
+                      const left = hasAnim ? Math.round(effStart * pxPerMs) : 0;
+                      const width = hasAnim
+                        ? Math.max(10, Math.round((effEnd - effStart) * pxPerMs))
+                        : 0;
                       return (
-                        <div key={r.id} className="cs-motion-lane">
-                          <div
-                            className={`cs-motion-lifetime ${isSel ? 'cs-motion-lifetime--selected' : ''}`}
-                            style={{ left, width }}
-                            title={`${r.label}: ${(effRange.startMs / 1000).toFixed(2)}s – ${(effRange.endMs / 1000).toFixed(2)}s`}
-                            onPointerDown={(e) => {
-                              selectObjects([r.objectId]);
-                              startClipDrag(r.clipId, r.startMs, r.endMs, r.locked, 'move', e);
-                            }}
-                          >
+                        <div
+                          key={r.id}
+                          className={`cs-motion-lane ${isSel ? 'cs-motion-lane--selected' : ''}`}
+                          onClick={() => selectObjects([r.objectId])}
+                        >
+                          {hasAnim && isSinglePoint && (
                             <div
-                              className="cs-motion-lifetime__trim cs-motion-lifetime__trim--left"
-                              onPointerDown={(e) =>
-                                startClipDrag(r.clipId, r.startMs, r.endMs, r.locked, 'trimLeft', e)
-                              }
-                            />
-                            {!r.expanded &&
-                              r.summaryKeySceneTimes.map((t) => (
-                                <span
-                                  key={t}
-                                  className="cs-motion-summary-key"
-                                  style={{ left: Math.round((t - effRange.startMs) * pxPerMs) }}
-                                  title={`Keyframe at ${(t / 1000).toFixed(2)}s`}
-                                />
-                              ))}
+                              className={`cs-motion-single-bar ${isSel ? 'cs-motion-single-bar--selected' : ''}`}
+                              style={{ left }}
+                              title={`${r.label}: keyframe at ${(effStart / 1000).toFixed(2)}s`}
+                              onPointerDown={(e) => startLayerAnimDrag(r, 'move', e)}
+                            >
+                              <span />
+                            </div>
+                          )}
+                          {hasAnim && !isSinglePoint && (
                             <div
-                              className="cs-motion-lifetime__trim cs-motion-lifetime__trim--right"
-                              onPointerDown={(e) =>
-                                startClipDrag(r.clipId, r.startMs, r.endMs, r.locked, 'trimRight', e)
-                              }
-                            />
-                          </div>
+                              className={`cs-motion-lifetime ${isSel ? 'cs-motion-lifetime--selected' : ''}`}
+                              style={{ left, width }}
+                              title={`${r.label}: ${(effStart / 1000).toFixed(2)}s – ${(effEnd / 1000).toFixed(2)}s`}
+                              onPointerDown={(e) => startLayerAnimDrag(r, 'move', e)}
+                            >
+                              <div
+                                className="cs-motion-lifetime__trim cs-motion-lifetime__trim--left"
+                                onPointerDown={(e) => startLayerAnimDrag(r, 'trimLeft', e)}
+                              />
+                              {!r.expanded &&
+                                r.summaryKeySceneTimes.map((t) => (
+                                  <span
+                                    key={t}
+                                    className="cs-motion-summary-key"
+                                    style={{ left: Math.round((t - effStart) * pxPerMs) }}
+                                    title={`Keyframe at ${(t / 1000).toFixed(2)}s`}
+                                  />
+                                ))}
+                              <div
+                                className="cs-motion-lifetime__trim cs-motion-lifetime__trim--right"
+                                onPointerDown={(e) => startLayerAnimDrag(r, 'trimRight', e)}
+                              />
+                            </div>
+                          )}
                         </div>
                       );
                     }
@@ -1060,17 +1311,22 @@ export const TimelineShell: React.FC = () => {
                       const clip = doc.clips[r.clipId];
                       const audioAsset = doc.assets[r.assetId];
                       return (
-                        <div key={r.id} className="cs-motion-lane">
+                        <div key={r.id} className={`cs-motion-lane ${isSel ? 'cs-motion-lane--selected' : ''}`}>
                           <div
                             className={`cs-clip cs-clip--audio ${isSel ? 'cs-clip--selected' : ''}`}
                             style={{ left, width }}
                             onPointerDown={(e) => {
                               selectClip(r.clipId);
-                              selectObjects([]);
-                              selectActivity(null);
                               startClipDrag(r.clipId, r.startMs, r.endMs, r.locked, 'move', e);
                             }}
                           >
+                            <div
+                              className="cs-clip__trim-left"
+                              onPointerDown={(e) => {
+                                selectClip(r.clipId);
+                                startClipDrag(r.clipId, r.startMs, r.endMs, r.locked, 'trimLeft', e);
+                              }}
+                            />
                             {audioAsset?.kind === 'audio' && clip?.kind === 'audio' ? (
                               <AudioWaveform
                                 blobId={audioAsset.source.blobId}
@@ -1081,9 +1337,10 @@ export const TimelineShell: React.FC = () => {
                             )}
                             <div
                               className="cs-clip__trim-right"
-                              onPointerDown={(e) =>
-                                startClipDrag(r.clipId, r.startMs, r.endMs, r.locked, 'trimRight', e)
-                              }
+                              onPointerDown={(e) => {
+                                selectClip(r.clipId);
+                                startClipDrag(r.clipId, r.startMs, r.endMs, r.locked, 'trimRight', e);
+                              }}
                             />
                           </div>
                         </div>
@@ -1098,7 +1355,7 @@ export const TimelineShell: React.FC = () => {
                     const width = Math.max(20, Math.round((effRange.endMs - effRange.startMs) * pxPerMs));
                     const isSel = selectedActivityId === r.activityId;
                     return (
-                      <div key={r.id} className="cs-motion-lane">
+                      <div key={r.id} className={`cs-motion-lane ${isSel ? 'cs-motion-lane--selected' : ''}`}>
                         <div
                           className={`cs-clip cs-clip--interactive ${isSel ? 'cs-clip--selected' : ''}`}
                           style={{ left, width }}
@@ -1107,14 +1364,36 @@ export const TimelineShell: React.FC = () => {
                             startClipDrag(r.clipId, r.startMs, r.endMs, false, 'move', e);
                           }}
                         >
+                          <div
+                            className="cs-clip__trim-left"
+                            onPointerDown={(e) => {
+                              selectActivity(r.activityId);
+                              startClipDrag(r.clipId, r.startMs, r.endMs, false, 'trimLeft', e);
+                            }}
+                          />
                           <span className="cs-clip__label">{r.label}</span>
+                          <div
+                            className="cs-clip__trim-right"
+                            onPointerDown={(e) => {
+                              selectActivity(r.activityId);
+                              startClipDrag(r.clipId, r.startMs, r.endMs, false, 'trimRight', e);
+                            }}
+                          />
                         </div>
                       </div>
                     );
                   }
 
                   const child = item.row;
+                  const isParentSel =
+                    selectedObjectIds.includes(child.ownerId) &&
+                    !selectedPropertyTrack &&
+                    !selectedActionId &&
+                    !selectedRuleId;
                   if (child.kind === 'property') {
+                    const isPropSel =
+                      selectedPropertyTrack?.ownerId === child.ownerId &&
+                      selectedPropertyTrack?.property === child.property;
                     const effectiveKeys = child.keyframes.map((k) => {
                       const delta = dragKey?.keyId === k.keyId ? dragKey.deltaMs : 0;
                       return {
@@ -1123,7 +1402,19 @@ export const TimelineShell: React.FC = () => {
                       };
                     });
                     return (
-                      <div key={child.id} className="cs-motion-lane cs-motion-lane--child">
+                      <div
+                        key={child.id}
+                        className={`cs-motion-lane cs-motion-lane--child ${
+                          isPropSel
+                            ? 'cs-motion-lane--selected cs-motion-lane--prop-selected'
+                            : isParentSel
+                              ? 'cs-motion-lane--parent-selected'
+                              : ''
+                        }`}
+                        onPointerDown={() =>
+                          selectPropertyTrack({ ownerId: child.ownerId, property: child.property })
+                        }
+                      >
                         {effectiveKeys.slice(0, -1).map((leftKey, idx) => {
                           const rightKey = effectiveKeys[idx + 1]!;
                           const segLeft = Math.round(leftKey.displaySceneMs * pxPerMs);
@@ -1133,44 +1424,74 @@ export const TimelineShell: React.FC = () => {
                           );
                           const norm = normalizeEasing(leftKey.easingToNext);
                           const isPose = child.property === 'pose';
-                          const isSegActive =
+                          const isSegSelected =
                             segmentPopover?.keyId === leftKey.keyId ||
-                            selectedKeys.some((sk) => sk.keyId === leftKey.keyId);
+                            selectedKeys.some(
+                              (sk) => sk.keyId === leftKey.keyId || sk.keyId === rightKey.keyId
+                            );
+                          const isSegHighlighted = isSegSelected || isPropSel;
+                          const openSegEasing = (anchorEl: HTMLElement) => {
+                            selectPropertyTrack({ ownerId: child.ownerId, property: child.property });
+                            setSelectedKeys([
+                              {
+                                actionId: leftKey.actionId,
+                                property: leftKey.property,
+                                keyId: leftKey.keyId,
+                              },
+                            ]);
+                            setSegmentPopover({
+                              anchorEl,
+                              actionId: leftKey.actionId,
+                              property: leftKey.property,
+                              keyId: leftKey.keyId,
+                              easing: isPose ? 'hold' : leftKey.easingToNext,
+                              durationSeconds: Math.max(
+                                0.05,
+                                (rightKey.sceneTimeMs - leftKey.sceneTimeMs) / 1000
+                              ),
+                              targetObjId: child.ownerId,
+                              startMs: leftKey.sceneTimeMs,
+                              endMs: rightKey.sceneTimeMs,
+                              isPose,
+                            });
+                          };
                           return (
-                            <button
-                              key={`seg_${leftKey.keyId}`}
-                              type="button"
-                              className={`cs-motion-segment cs-motion-segment--${norm.kind} ${isSegActive ? 'cs-motion-segment--selected' : ''}`}
-                              style={{ left: segLeft, width: segWidth }}
-                              aria-label={`${child.label} easing: ${getEasingLabel(leftKey.easingToNext)}`}
-                              title={`${getEasingLabel(leftKey.easingToNext)} (click to edit easing)`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                selectObjects([child.ownerId]);
-                                setSelectedKeys([
-                                  {
-                                    actionId: leftKey.actionId,
-                                    property: leftKey.property,
-                                    keyId: leftKey.keyId,
-                                  },
-                                ]);
-                                setSegmentPopover({
-                                  anchorEl: e.currentTarget,
-                                  actionId: leftKey.actionId,
-                                  property: leftKey.property,
-                                  keyId: leftKey.keyId,
-                                  easing: isPose ? 'hold' : leftKey.easingToNext,
-                                  durationSeconds: Math.max(
-                                    0.05,
-                                    (rightKey.sceneTimeMs - leftKey.sceneTimeMs) / 1000
-                                  ),
-                                  targetObjId: child.ownerId,
-                                  startMs: leftKey.sceneTimeMs,
-                                  endMs: rightKey.sceneTimeMs,
-                                  isPose,
-                                });
-                              }}
-                            />
+                            <React.Fragment key={`seg_${leftKey.keyId}`}>
+                              <button
+                                type="button"
+                                className={`cs-motion-segment cs-motion-segment--${norm.kind} ${isSegHighlighted ? 'cs-motion-segment--selected' : ''}`}
+                                style={{ left: segLeft, width: segWidth }}
+                                aria-label={`${child.label} easing: ${getEasingLabel(leftKey.easingToNext)}`}
+                                title={`${getEasingLabel(leftKey.easingToNext)} (click to edit easing)`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openSegEasing(e.currentTarget);
+                                }}
+                              />
+                              {isSegHighlighted && segWidth >= 28 && (
+                                <button
+                                  type="button"
+                                  className="cs-motion-easing-pill"
+                                  style={{ left: segLeft + Math.round(segWidth / 2) }}
+                                  aria-label={`Edit ${child.label} easing (${getEasingLabel(leftKey.easingToNext)})`}
+                                  title={`Easing: ${getEasingLabel(leftKey.easingToNext)}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openSegEasing(e.currentTarget);
+                                  }}
+                                >
+                                  <svg viewBox="0 0 14 14" width="11" height="11" aria-hidden="true">
+                                    <path
+                                      d={
+                                        norm.kind === 'hold'
+                                          ? 'M2.5 10.5H7.5V3.5H11.5'
+                                          : 'M2.5 11.5C5.5 11.5 8.5 2.5 11.5 2.5'
+                                      }
+                                    />
+                                  </svg>
+                                </button>
+                              )}
+                            </React.Fragment>
                           );
                         })}
                         {child.keyframes.map((key) => {
@@ -1220,7 +1541,7 @@ export const TimelineShell: React.FC = () => {
                                       dispatch
                                     );
                                   } else {
-                                    selectObjects([child.ownerId]);
+                                    selectPropertyTrack({ ownerId: child.ownerId, property: child.property });
                                     toggleKeySelection(
                                       { actionId: key.actionId, property: key.property, keyId: key.keyId },
                                       e.shiftKey
@@ -1259,7 +1580,16 @@ export const TimelineShell: React.FC = () => {
                     const width = Math.max(16, Math.round((eff.endSceneMs - eff.startSceneMs) * pxPerMs));
                     const isSel = selectedActionId === child.actionId;
                     return (
-                      <div key={child.id} className="cs-motion-lane cs-motion-lane--child">
+                      <div
+                        key={child.id}
+                        className={`cs-motion-lane cs-motion-lane--child ${
+                          isSel
+                            ? 'cs-motion-lane--selected'
+                            : isParentSel
+                              ? 'cs-motion-lane--parent-selected'
+                              : ''
+                        }`}
+                      >
                         <div
                           className={`cs-motion-preset-bar ${isSel ? 'cs-motion-preset-bar--selected' : ''} ${!child.enabled ? 'cs-motion-preset-bar--disabled' : ''}`}
                           style={{ left, width }}
@@ -1270,6 +1600,7 @@ export const TimelineShell: React.FC = () => {
                             className="cs-motion-preset-bar__trim cs-motion-preset-bar__trim--left"
                             onPointerDown={(e) => startPresetDrag(child, 'trimLeft', e)}
                           />
+                          <span className="cs-motion-preset-bar__label">{child.label}</span>
                           <div
                             className="cs-motion-preset-bar__trim cs-motion-preset-bar__trim--right"
                             onPointerDown={(e) => startPresetDrag(child, 'trimRight', e)}
@@ -1279,10 +1610,21 @@ export const TimelineShell: React.FC = () => {
                     );
                   }
 
+                  const isRuleSel = selectedRuleId === child.ruleId;
                   return (
-                    <div key={child.id} className="cs-motion-lane cs-motion-lane--child">
+                    <div
+                      key={child.id}
+                      className={`cs-motion-lane cs-motion-lane--child ${
+                        isRuleSel
+                          ? 'cs-motion-lane--selected'
+                          : isParentSel
+                            ? 'cs-motion-lane--parent-selected'
+                            : ''
+                      }`}
+                      onClick={() => selectRule(child.ruleId, child.ownerId)}
+                    >
                       <span
-                        className="cs-motion-interaction-badge"
+                        className={`cs-motion-interaction-badge ${isRuleSel ? 'cs-motion-interaction-badge--selected' : ''}`}
                         title={`Interaction trigger: ${child.label}`}
                       >
                         <MousePointerClick size={11} />

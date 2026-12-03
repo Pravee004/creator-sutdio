@@ -1,11 +1,13 @@
 import { SceneSpotlight } from '../../components/render/SceneSpotlight';
 import { ObjectHighlight } from '../../components/render/ObjectHighlight';
 import { DrawingSurface } from './DrawingSurface';
-import { TimelineAudio } from './TimelineAudio';
+import { useTimelineAudioSync } from './useTimelineAudioSync';
+import { sharedAudioEngine } from '../../adapters/audio/webAudioAdapter';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bug, Pause, Play, RotateCcw } from 'lucide-react';
 import type { Activity, ObjectId, ProjectDocument, SceneId, SceneObject, VariableId } from '../../domain/models';
 import { LessonRuntimeController } from '../../engines/playback';
+import { evaluateSceneBackdropPose } from '../../engines/actions';
 import { compileScene } from '../../engines/timeline';
 import { SceneObjectContent } from '../../components/render/SceneObjectContent';
 import {
@@ -78,7 +80,15 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   const activeRun = activeActivityId ? session.activities[activeActivityId] : undefined;
 
   const bgAsset = scene?.background.kind === 'asset' ? project.assets[scene.background.assetId] : undefined;
-  const bgArtwork = bgAsset?.kind === 'artwork' ? project.artworks[bgAsset.artworkId] : undefined;
+  const bgPoseId = scene ? evaluateSceneBackdropPose(project, scene.id, session.sceneTimeMs) : undefined;
+  const bgPose = bgPoseId ? project.poses[bgPoseId] : undefined;
+  const bgArtwork = bgPose?.artworkId
+    ? project.artworks[bgPose.artworkId]
+    : bgAsset?.kind === 'artwork'
+      ? project.artworks[bgAsset.artworkId]
+      : bgAsset?.kind === 'character'
+        ? project.artworks[bgAsset.originalArtworkId]
+        : undefined;
 
   const orderedObjects = (compiled?.visualItems ?? [])
     .map((item) => project.objects[item.objectId])
@@ -154,21 +164,29 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
     );
   };
 
+  useTimelineAudioSync(
+    project,
+    scene?.id,
+    session.sceneTimeMs,
+    session.status === 'playing'
+  );
+
   return (
     <div className="cs-player">
-      {compiled?.audioItems.map(item => {
-        const asset = project.assets[item.clip.assetId];
-        const solo = compiled.audioItems.some(other => other.track.audio?.solo);
-        return asset?.kind === 'audio' && <TimelineAudio key={item.clipId} item={item} asset={asset}
-          sceneTime={session.sceneTimeMs} playing={session.status === 'playing' && (!solo || Boolean(item.track.audio?.solo))} />;
-      })}
       {/* Transport Header */}
       <div className="cs-player__bar">
         <div className="cs-player__controls">
           <button
             type="button"
             className="cs-btn cs-btn--sm cs-btn--primary"
-            onClick={() => (session.status === 'paused' ? controller.resume() : controller.pause())}
+            onClick={() => {
+              if (session.status === 'paused') {
+                void sharedAudioEngine.unlock();
+                controller.resume();
+              } else {
+                controller.pause();
+              }
+            }}
           >
             {session.status === 'paused' ? <Play size={14} /> : <Pause size={14} />}
             <span>{session.status === 'paused' ? 'Resume' : 'Pause'}</span>
@@ -205,8 +223,8 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
           {scene?.background.kind === 'solid' ? (
             <rect x={0} y={0} width={canvasW} height={canvasH} fill={scene.background.color} />
           ) : bgArtwork ? (
-            <svg x={0} y={0} width={canvasW} height={canvasH} viewBox={`0 0 ${bgArtwork.artboard.width} ${bgArtwork.artboard.height}`} preserveAspectRatio="xMidYMid slice">
-              <ArtworkSvgNodes artwork={bgArtwork} />
+            <svg key={`${bgArtwork.id}:${bgArtwork.revision}`} x={0} y={0} width={canvasW} height={canvasH} viewBox={`0 0 ${bgArtwork.artboard.width} ${bgArtwork.artboard.height}`} preserveAspectRatio="xMidYMid slice">
+              <ArtworkSvgNodes key={`${bgArtwork.id}:${bgArtwork.revision}`} artwork={bgArtwork} />
             </svg>
           ) : (
             <rect x={0} y={0} width={canvasW} height={canvasH} fill="#F8FAFC" />

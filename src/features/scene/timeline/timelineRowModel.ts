@@ -74,6 +74,9 @@ export interface TimelineLayerRow {
   label: string;
   startMs: Ms;
   endMs: Ms;
+  animStartMs: Ms | null;
+  animEndMs: Ms | null;
+  indefinite: boolean;
   locked: boolean;
   hidden: boolean;
   expanded: boolean;
@@ -205,7 +208,7 @@ export function buildTimelineRows(
                 sceneTimeMs,
                 value: key.value,
                 easingToNext: key.easingToNext,
-                outOfRange: sceneTimeMs > clip.range.endMs,
+                outOfRange: clip.indefinite ? sceneTimeMs < clip.range.startMs : sceneTimeMs > clip.range.endMs,
               });
             }
           }
@@ -259,6 +262,18 @@ export function buildTimelineRows(
           ...interactionRows,
         ];
 
+        let animStartMs: Ms | null = null;
+        let animEndMs: Ms | null = null;
+        const includeAnimTime = (t: Ms) => {
+          if (animStartMs === null || t < animStartMs) animStartMs = t;
+          if (animEndMs === null || t > animEndMs) animEndMs = t;
+        };
+        for (const t of summaryTimeSet) includeAnimTime(t);
+        for (const p of presetRows) {
+          includeAnimTime(p.startSceneMs);
+          includeAnimTime(p.endSceneMs);
+        }
+
         rootRows.push({
           id: `row_layer_${obj.id}`,
           kind: 'layer',
@@ -269,6 +284,9 @@ export function buildTimelineRows(
           label: obj.name,
           startMs: clip.range.startMs,
           endMs: clip.range.endMs,
+          animStartMs,
+          animEndMs,
+          indefinite: Boolean(clip.indefinite),
           locked: obj.editorLocked || trk.editorLocked,
           hidden: obj.editorHidden || trk.editorHidden,
           expanded: Boolean(expandedLayerIds[obj.id]) && children.length > 0,

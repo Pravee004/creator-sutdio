@@ -1,6 +1,7 @@
 import type {
   Action,
   AssetId,
+  CharacterAnimation,
   Easing,
   Keyframe,
   Ms,
@@ -21,6 +22,26 @@ export const POSE_RATE_PER_SEC: Record<'slow' | 'normal' | 'fast', number> = {
   normal: 8,
   fast: 12,
 };
+
+export function evaluatePoseSequenceFrame(
+  anim: Pick<CharacterAnimation, 'sequence' | 'frames' | 'speed'>,
+  elapsedMs: Ms
+): PoseId | undefined {
+  const frames = anim.frames?.length
+    ? anim.frames
+    : anim.sequence.map((poseId, i) => ({ id: `${i}`, poseId, weight: 1 }));
+  if (frames.length === 0) return undefined;
+  const totalWeight = frames.reduce((sum, f) => sum + Math.max(0.1, f.weight), 0);
+  const rate = POSE_RATE_PER_SEC[anim.speed] ?? 8;
+  const cycleMs = Math.max(200, (frames.length * 1000) / rate);
+  const cyclePos = ((Math.max(0, elapsedMs) % cycleMs) / cycleMs) * totalWeight;
+  let acc = 0;
+  for (const f of frames) {
+    acc += Math.max(0.1, f.weight);
+    if (cyclePos < acc) return f.poseId;
+  }
+  return frames[frames.length - 1]!.poseId;
+}
 
 export const BOUNCE_HZ: Record<'slow' | 'normal' | 'fast', number> = {
   slow: 1,
@@ -427,9 +448,11 @@ function applySingleAction(
         if (spec.animationId && !isCompleted) {
           const anim = doc.animations[spec.animationId];
           if (anim && anim.sequence.length >= 2) {
-            const idx = Math.floor((elapsedMs * POSE_RATE_PER_SEC[anim.speed]) / 1000) % anim.sequence.length;
-            state.appearanceBlend=undefined;
-          state.poseId = anim.sequence[idx];
+            const chosenPoseId = evaluatePoseSequenceFrame(anim, elapsedMs);
+            if (chosenPoseId) {
+              state.appearanceBlend = undefined;
+              state.poseId = chosenPoseId;
+            }
           }
         }
       } else if (spec.type === 'rotate') {
@@ -542,9 +565,16 @@ function applySingleAction(
               state.poseId = keyedPoseId as PoseId;
             } else {
               const obj = doc.objects[state.objectId];
-              const charAsset = obj?.kind === 'character' ? doc.assets[obj.assetId] : undefined;
-              if (charAsset?.kind === 'character') {
-                state.poseId = charAsset.defaultPoseId;
+              const ownerAsset =
+                obj && (obj.kind === 'character' || obj.kind === 'artwork' || obj.kind === 'image')
+                  ? doc.assets[obj.assetId]
+                  : undefined;
+              if (
+                ownerAsset &&
+                (ownerAsset.kind === 'character' || ownerAsset.kind === 'artwork' || ownerAsset.kind === 'image') &&
+                ownerAsset.defaultPoseId
+              ) {
+                state.poseId = ownerAsset.defaultPoseId;
               }
             }
           }
@@ -570,12 +600,19 @@ function applySingleAction(
     }
 
     case 'character': {
-      if (!isCompleted) {
-        const anim = doc.animations[action.spec.animationId];
-        if (anim && anim.sequence.length >= 2) {
-          const idx = Math.floor((elapsedMs * POSE_RATE_PER_SEC[anim.speed]) / 1000) % anim.sequence.length;
-          state.appearanceBlend=undefined;
-          state.poseId = anim.sequence[idx];
+      const anim = doc.animations[action.spec.animationId];
+      if (anim && anim.sequence.length >= 2) {
+        if (!isCompleted) {
+          const speed = Math.max(0.25, Math.min(3, action.spec.speedMultiplier ?? 1));
+          const chosenPoseId = evaluatePoseSequenceFrame(anim, elapsedMs * speed);
+          if (chosenPoseId) {
+            state.appearanceBlend = undefined;
+            state.poseId = chosenPoseId;
+          }
+        } else if (action.endBehavior === 'hold') {
+          const frames = anim.frames?.length ? anim.frames : null;
+          state.appearanceBlend = undefined;
+          state.poseId = frames ? frames[frames.length - 1]!.poseId : anim.sequence[anim.sequence.length - 1];
         }
       }
       break;
@@ -620,13 +657,20 @@ export function evaluateSceneVisualState(
     if (!obj || obj.sceneId !== sceneId) continue;
     const clip = getObjectClip(doc, obj.id);
     const inClipLifetime = clip
-      ? sceneTimeMs >= clip.range.startMs && sceneTimeMs < clip.range.endMs
+      ? clip.kind === 'visual' && clip.indefinite
+        ? sceneTimeMs >= clip.range.startMs
+        : sceneTimeMs >= clip.range.startMs && sceneTimeMs < clip.range.endMs
       : true;
 
     let poseId: PoseId | undefined;
-    if (obj.kind === 'character') {
-      const charAsset = doc.assets[obj.assetId];
-      poseId = obj.poseOverrideId ?? (charAsset?.kind === 'character' ? charAsset.defaultPoseId : undefined);
+    if (obj.kind === 'character' || obj.kind === 'artwork' || obj.kind === 'image') {
+      const ownerAsset = doc.assets[obj.assetId];
+      const defaultPoseId =
+        ownerAsset &&
+        (ownerAsset.kind === 'character' || ownerAsset.kind === 'artwork' || ownerAsset.kind === 'image')
+          ? ownerAsset.defaultPoseId
+          : undefined;
+      poseId = obj.poseOverrideId ?? defaultPoseId;
     }
 
     result[obj.id] = {
@@ -766,4 +810,48 @@ export function evaluateSceneVisualState(
   }
 
   return result;
+}
+
+export function evaluateSceneBackdropPose(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  sceneTimeMs: Ms
+): PoseId | undefined {
+  const scene = doc.scenes[sceneId];
+  if (!scene || scene.background.kind !== 'asset') return undefined;
+  const bgAsset = doc.assets[scene.background.assetId];
+  const defaultPoseId =
+    bgAsset && (bgAsset.kind === 'character' || bgAsset.kind === 'artwork' || bgAsset.kind === 'image')
+      ? bgAsset.defaultPoseId
+      : undefined;
+  let poseId = scene.background.poseOverrideId ?? defaultPoseId;
+
+  for (const aid of scene.scheduledActionOrder) {
+    const action = doc.actions[aid];
+    if (!action || !action.enabled || action.target.kind !== 'scene' || action.target.sceneId !== sceneId) {
+      continue;
+    }
+    if (action.schedule.timing.kind !== 'range') continue;
+    const { startMs, endMs } = action.schedule.timing.range;
+    if (sceneTimeMs < startMs) continue;
+    const isCompleted = sceneTimeMs >= endMs;
+    const elapsedMs = Math.min(sceneTimeMs - startMs, endMs - startMs);
+    if (action.category === 'character' && action.spec.type === 'playAnimation') {
+      const anim = doc.animations[action.spec.animationId];
+      if (anim && anim.sequence.length >= 2) {
+        if (!isCompleted) {
+          const speed = Math.max(0.25, Math.min(3, action.spec.speedMultiplier ?? 1));
+          poseId = evaluatePoseSequenceFrame(anim, elapsedMs * speed) ?? poseId;
+        } else if (action.endBehavior === 'hold') {
+          const frames = anim.frames?.length ? anim.frames : null;
+          poseId = frames ? frames[frames.length - 1]!.poseId : anim.sequence[anim.sequence.length - 1];
+        }
+      }
+    } else if (action.category === 'appearance' && action.spec.type === 'changePose') {
+      if (!isCompleted || action.endBehavior === 'hold') {
+        poseId = action.spec.poseId;
+      }
+    }
+  }
+  return poseId;
 }

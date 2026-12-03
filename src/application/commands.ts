@@ -58,16 +58,24 @@ export type EditorCommand =
   | { type: 'ungroupObject'; groupId: ObjectId }
   | { type: 'reorderClip'; trackId: TrackId; clipOrder: ClipId[] }
   | { type: 'moveClip'; clipId: ClipId; startMs: Ms; targetTrackId?: TrackId }
-  | { type: 'trimClip'; clipId: ClipId; range: TimeRange }
+  | { type: 'trimClip'; clipId: ClipId; range: TimeRange; indefinite?: boolean }
   | { type: 'updateAudioClip'; clipId: ClipId; patch: Partial<Extract<Clip, { kind: 'audio' }>['settings']> }
   | { type: 'insertAudioClip'; assetId: AssetId; trackId: TrackId; startMs: Ms }
   | { type: 'splitAudioClip'; clipId: ClipId; splitAtMs: Ms }
   | { type: 'deleteClip'; clipId: ClipId }
   | { type: 'addAsset'; asset: Asset; artwork?: ArtworkDocument; poses?: CharacterPose[]; animations?: CharacterAnimation[] }
+  | { type: 'renameAsset'; assetId: AssetId; name: string }
+  | { type: 'setAssetRole'; assetId: AssetId; role: 'object' | 'character' | 'background' }
+  | { type: 'duplicateAsset'; assetId: AssetId }
   | { type: 'deleteAsset'; assetId: AssetId }
+  | { type: 'addPosesToAsset'; assetId: AssetId; poses: CharacterPose[]; artworks?: ArtworkDocument[] }
+  | { type: 'updatePose'; poseId: PoseId; patch: Partial<Pick<CharacterPose, 'name' | 'registration' | 'offset' | 'scale'>> }
+  | { type: 'reorderPoses'; assetId: AssetId; poseIds: PoseId[] }
+  | { type: 'deletePose'; assetId: AssetId; poseId: PoseId; replacementPoseId?: PoseId }
   | { type: 'addAnimation'; animation: CharacterAnimation }
   | { type: 'updateAnimation'; animationId: AnimationId; patch: Partial<CharacterAnimation> }
-  | { type: 'deleteAnimation'; animationId: AnimationId }
+  | { type: 'duplicateAnimation'; animationId: AnimationId }
+  | { type: 'deleteAnimation'; animationId: AnimationId; removeInstances?: boolean }
   | { type: 'addActivity'; sceneId: SceneId; trackId?: TrackId; activity: Activity; range: TimeRange }
   | { type: 'replaceActivity'; activityId: ActivityId; next: Activity }
   | { type: 'deleteActivity'; activityId: ActivityId }
@@ -97,7 +105,8 @@ export type EditorCommand =
       poseArtworks?: Record<PoseId, ArtworkDocument>;
       updateShared: boolean;
       newAssetName?: string;
-    };
+    }
+  | { type: 'batch'; commands: EditorCommand[]; label?: string };
 
 export type CommandResult =
   | { ok: true; revision: number; changedEntityIds: string[] }

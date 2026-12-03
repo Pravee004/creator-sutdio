@@ -120,12 +120,12 @@
     color: var(--cs-text-secondary);
 
     &:hover {
-      background: var(--cs-bg-hover);
+      background: var(--cs-bg-item-hover);
       color: var(--cs-text);
     }
 
     &--active {
-      background: var(--cs-bg-selected);
+      background: var(--cs-bg-item-selected);
       border-color: transparent;
       color: var(--cs-text);
     }
@@ -216,7 +216,7 @@
 
 .cs-nav-rail__item--active {
   border-color: transparent;
-  box-shadow: inset 2px 0 var(--cs-accent);
+  box-shadow: none;
 }
 
 @media (max-width: 1100px) {

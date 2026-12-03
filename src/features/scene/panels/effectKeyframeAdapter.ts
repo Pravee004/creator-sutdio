@@ -58,7 +58,7 @@ export function getEffectInstanceKeyframeContext(
 ): EffectInstanceKeyframeContext {
   const clip = getObjectClip(doc, obj.id);
   const clipStart = clip?.range.startMs ?? 0;
-  const clipEnd = clip?.range.endMs ?? Number.POSITIVE_INFINITY;
+  const clipEnd = clip?.kind === 'visual' && clip.indefinite ? Number.POSITIVE_INFINITY : (clip?.range.endMs ?? Number.POSITIVE_INFINITY);
   const inClipBounds = playheadMs >= clipStart && playheadMs <= clipEnd;
 
   const ev = evaluateSceneVisualState(doc, sceneId, playheadMs)[obj.id];

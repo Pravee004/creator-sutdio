@@ -56,7 +56,7 @@ export const MotionPathControls: React.FC<MotionPathControlsProps> = ({ object }
   const keys = posChannel.keyframes.slice().sort((a, b) => a.timeMs - b.timeMs);
   const clip = getObjectClip(doc, object.id);
   const clipStart = clip?.range.startMs ?? 0;
-  const clipEnd = clip?.range.endMs ?? Number.POSITIVE_INFINITY;
+  const clipEnd = clip?.kind === 'visual' && clip.indefinite ? Number.POSITIVE_INFINITY : (clip?.range.endMs ?? Number.POSITIVE_INFINITY);
   const localTimeMs = Math.max(0, Math.round(playheadMs - clipStart));
   const inClipBounds = playheadMs >= clipStart && playheadMs <= clipEnd;
 

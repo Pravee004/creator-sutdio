@@ -7,6 +7,8 @@ import type {
   KeyframeId,
   Ms,
   ObjectId,
+  PoseId,
+  RuleId,
   SceneId,
   Transform,
   WorkspacePreferences,
@@ -26,6 +28,7 @@ export interface CopiedKeyframeItem {
 }
 import type { EvaluatedObjectState } from '../engines/actions';
 import { DEFAULT_PREFERENCES, LocalStoragePreferencesRepository } from '../adapters/storage/indexedDbRepo';
+import { sharedAudioEngine } from '../adapters/audio/webAudioAdapter';
 
 export type ScenePanelKey =
   | 'scenes'
@@ -55,6 +58,8 @@ export interface EditorSessionState {
   selectedActivityId: ActivityId | null;
   selectedClipId: ClipId | null;
   selectedActionId: ActionId | null;
+  selectedPropertyTrack: { ownerId: ObjectId; property: string } | null;
+  selectedRuleId: RuleId | null;
   selectedInteractionState: 'before' | 'correct' | 'incorrect' | 'hint' | 'completed';
   activeToolId: SceneToolId;
   activeShapeKind: 'rectangle' | 'ellipse' | 'polygon' | 'star';
@@ -73,7 +78,10 @@ export interface EditorSessionState {
   viewport: { x: number; y: number; zoom: number };
   transientTransforms: Partial<Record<ObjectId, Transform>>;
   hoverPreview: { objectId: ObjectId; evaluated: EvaluatedObjectState } | null;
+  manualPoseInspection: { objectId: ObjectId; poseId: PoseId } | null;
   autoKeyframe: boolean;
+  scaleLinked: boolean;
+  dimLinked: boolean;
   selectedKeys: SelectedKeyframeRef[];
   copiedKeys: CopiedKeyframeItem[];
   preferences: WorkspacePreferences;
@@ -89,6 +97,8 @@ export interface EditorSessionState {
   selectActivity: (activityId: ActivityId | null) => void;
   selectClip: (clipId: ClipId | null) => void;
   selectAction: (actionId: ActionId | null) => void;
+  selectPropertyTrack: (ref: { ownerId: ObjectId; property: string } | null) => void;
+  selectRule: (ruleId: RuleId | null, ownerId?: ObjectId) => void;
   setInteractionState: (state: EditorSessionState['selectedInteractionState']) => void;
   setActiveTool: (tool: SceneToolId) => void;
   setActiveShapeKind: (kind: EditorSessionState['activeShapeKind']) => void;
@@ -111,7 +121,10 @@ export interface EditorSessionState {
   setTransientTransform: (objectId: ObjectId, transform: Transform | null) => void;
   clearTransientTransforms: () => void;
   setHoverPreview: (preview: { objectId: ObjectId; evaluated: EvaluatedObjectState } | null) => void;
+  setManualPoseInspection: (inspection: { objectId: ObjectId; poseId: PoseId } | null) => void;
   setAutoKeyframe: (enabled: boolean) => void;
+  setScaleLinked: (linked: boolean) => void;
+  setDimLinked: (linked: boolean) => void;
   setSelectedKeys: (keys: SelectedKeyframeRef[]) => void;
   toggleKeySelection: (ref: SelectedKeyframeRef, additive: boolean) => void;
   setCopiedKeys: (keys: CopiedKeyframeItem[]) => void;
@@ -129,6 +142,8 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
   selectedActivityId: null,
   selectedClipId: null,
   selectedActionId: null,
+  selectedPropertyTrack: null,
+  selectedRuleId: null,
   selectedInteractionState: 'before',
   activeToolId: 'select',
   activeShapeKind: 'rectangle',
@@ -147,7 +162,10 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
   viewport: { x: 0, y: 0, zoom: 0.45 },
   transientTransforms: {},
   hoverPreview: null,
+  manualPoseInspection: null,
   autoKeyframe: false,
+  scaleLinked: true,
+  dimLinked: false,
   selectedKeys: [],
   copiedKeys: [],
   preferences: typeof window !== 'undefined' ? prefsRepo.load() : { ...DEFAULT_PREFERENCES },
@@ -162,6 +180,9 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
       selectedActivityId: null,
       selectedClipId: null,
       selectedActionId: null,
+      selectedPropertyTrack: null,
+      selectedRuleId: null,
+      selectedKeys: [],
       hoverPreview: null,
       timeline: { kind: 'scene' },
       timelinePlaying: false,
@@ -176,7 +197,11 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
     set({
       selectedObjectIds: next,
       selectedActivityId: next.length > 0 ? null : get().selectedActivityId,
+      selectedClipId: next.length > 0 ? null : get().selectedClipId,
       selectedActionId: null,
+      selectedPropertyTrack: null,
+      selectedRuleId: null,
+      selectedKeys: next.length === 0 ? [] : get().selectedKeys,
       hoverPreview: null,
       leftPanel: next.length > 0 ? 'properties' : get().leftPanel,
       leftPanelCollapsed: next.length > 0 ? false : get().leftPanelCollapsed,
@@ -187,13 +212,71 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
     set({
       selectedActivityId: activityId,
       selectedObjectIds: [],
+      selectedClipId: null,
       selectedActionId: null,
+      selectedPropertyTrack: null,
+      selectedRuleId: null,
       leftPanel: activityId ? 'properties' : get().leftPanel,
       leftPanelCollapsed: activityId ? false : get().leftPanelCollapsed,
     }),
 
-  selectClip: (clipId) => set({ selectedClipId: clipId }),
-  selectAction: (actionId) => set(actionId ? { selectedActionId: actionId, leftPanel: 'properties', leftPanelCollapsed: false } : { selectedActionId: null }),
+  selectClip: (clipId) =>
+    set(
+      clipId
+        ? {
+            selectedClipId: clipId,
+            selectedObjectIds: [],
+            selectedActivityId: null,
+            selectedActionId: null,
+            selectedPropertyTrack: null,
+            selectedRuleId: null,
+            leftPanel: 'properties',
+            leftPanelCollapsed: false,
+          }
+        : { selectedClipId: null }
+    ),
+  selectAction: (actionId) =>
+    set(
+      actionId
+        ? {
+            selectedActionId: actionId,
+            selectedPropertyTrack: null,
+            selectedRuleId: null,
+            selectedClipId: null,
+            selectedActivityId: null,
+            leftPanel: 'properties',
+            leftPanelCollapsed: false,
+          }
+        : { selectedActionId: null }
+    ),
+  selectPropertyTrack: (ref) =>
+    set(
+      ref
+        ? {
+            selectedPropertyTrack: ref,
+            selectedObjectIds: [ref.ownerId],
+            selectedActionId: null,
+            selectedRuleId: null,
+            selectedClipId: null,
+            selectedActivityId: null,
+            leftPanel: 'properties',
+            leftPanelCollapsed: false,
+          }
+        : { selectedPropertyTrack: null }
+    ),
+  selectRule: (ruleId, ownerId) =>
+    set(
+      ruleId
+        ? {
+            selectedRuleId: ruleId,
+            selectedObjectIds: ownerId ? [ownerId] : get().selectedObjectIds,
+            selectedActionId: null,
+            selectedPropertyTrack: null,
+            selectedClipId: null,
+            selectedActivityId: null,
+          }
+        : { selectedRuleId: null }
+    ),
   setInteractionState: (selectedInteractionState) => set({ selectedInteractionState }),
   setActiveTool: (activeToolId) => set({ activeToolId }),
   setActiveShapeKind: (activeShapeKind) => set({ activeShapeKind }),
@@ -218,12 +301,26 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
       },
     })),
   setTimelineLoop: (timelineLoop) => set({ timelineLoop }),
-  setTimelinePlaying: (timelinePlaying) => set({ timelinePlaying }),
-  toggleTimelinePlaying: () => set((s) => ({ timelinePlaying: !s.timelinePlaying })),
+  setTimelinePlaying: (timelinePlaying) => {
+    if (timelinePlaying) void sharedAudioEngine.unlock();
+    set((s) => ({
+      timelinePlaying,
+      manualPoseInspection: timelinePlaying ? null : s.manualPoseInspection,
+    }));
+  },
+  toggleTimelinePlaying: () =>
+    set((s) => {
+      const next = !s.timelinePlaying;
+      if (next) void sharedAudioEngine.unlock();
+      return {
+        timelinePlaying: next,
+        manualPoseInspection: next ? null : s.manualPoseInspection,
+      };
+    }),
   setTimelineSnap: (timelineSnap) => set({ timelineSnap }),
   setShowMotionPath: (showMotionPath) => set({ showMotionPath }),
   setMotionPathEditMode: (motionPathEditMode) => set({ motionPathEditMode }),
-  setPlayheadMs: (ms) => set({ playheadMs: Math.max(0, Math.round(ms)) }),
+  setPlayheadMs: (ms) => set({ playheadMs: Math.max(0, Math.round(ms)), manualPoseInspection: null }),
   setViewport: (patch) => set((s) => ({ viewport: { ...s.viewport, ...patch } })),
 
   setTransientTransform: (objectId, transform) =>
@@ -236,7 +333,10 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
 
   clearTransientTransforms: () => set({ transientTransforms: {} }),
   setHoverPreview: (hoverPreview) => set({ hoverPreview }),
+  setManualPoseInspection: (manualPoseInspection) => set({ manualPoseInspection }),
   setAutoKeyframe: (autoKeyframe) => set({ autoKeyframe }),
+  setScaleLinked: (scaleLinked) => set({ scaleLinked }),
+  setDimLinked: (dimLinked) => set({ dimLinked }),
   setSelectedKeys: (selectedKeys) => set({ selectedKeys }),
   toggleKeySelection: (ref, additive) =>
     set((s) => {

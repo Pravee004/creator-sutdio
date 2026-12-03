@@ -3,6 +3,7 @@ import { useProjectStore } from '../../application/projectStore';
 import { useEditorStore } from '../../application/editorStore';
 import { pathData } from '../../domain/pathGeometry';
 import { getObjectClip, getObjectLocalActions } from '../../engines/timeline';
+import { evaluateSceneVisualState } from '../../engines/actions';
 import type {
   Keyframe,
   ObjectId,
@@ -45,6 +46,9 @@ export function MotionPathOverlay({ zoom }: { zoom: number }) {
   const motionPathEditMode = useEditorStore((s) => s.motionPathEditMode);
   const setSelectedKeys = useEditorStore((s) => s.setSelectedKeys);
   const setPlayheadMs = useEditorStore((s) => s.setPlayheadMs);
+  const transientTransforms = useEditorStore((s) => s.transientTransforms);
+  const autoKeyframe = useEditorStore((s) => s.autoKeyframe);
+  const playheadMs = useEditorStore((s) => s.playheadMs);
 
   const doc = useProjectStore((s) => s.document);
   const dispatch = useProjectStore((s) => s.dispatch);
@@ -111,11 +115,20 @@ export function MotionPathOverlay({ zoom }: { zoom: number }) {
   const keys = (draftKeys ?? posChannel.keyframes).slice().sort((a, b) => a.timeMs - b.timeMs);
   const clipStart = getObjectClip(doc, obj.id)?.range.startMs ?? 0;
   const parentOff = getParentOffset(doc, obj.id);
-  const halfW = obj.transform.size.width / 2;
-  const halfH = obj.transform.size.height / 2;
+  const transient = transientTransforms[obj.id];
+  let liveDeltaX = 0;
+  let liveDeltaY = 0;
+  if (transient && !autoKeyframe) {
+    const evalPos = evaluateSceneVisualState(doc, obj.sceneId, playheadMs)[obj.id]?.transform.position ?? obj.transform.position;
+    liveDeltaX = transient.position.x - evalPos.x;
+    liveDeltaY = transient.position.y - evalPos.y;
+  }
+  const activeSize = transient?.size ?? obj.transform.size;
+  const halfW = activeSize.width / 2;
+  const halfH = activeSize.height / 2;
   const toWorldCenter = (pt: Point): Point => ({
-    x: pt.x + parentOff.x + halfW,
-    y: pt.y + parentOff.y + halfH,
+    x: pt.x + parentOff.x + halfW + liveDeltaX,
+    y: pt.y + parentOff.y + halfH + liveDeltaY,
   });
 
   const canvasW = doc.settings.canvas.width;

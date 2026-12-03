@@ -2,11 +2,16 @@ import { duplicateScene } from '../domain/duplicateScene';
 import { applyPatches, current, isDraft, enablePatches, produceWithPatches, type Patch } from 'immer';
 import { createId, nowIso } from '../domain/ids';
 import type {
+  AnimationId,
+  ArtworkId,
   AssetId,
   BlobId,
+  CharacterAnimation,
   CharacterAsset,
+  CharacterPose,
   Clip,
   Diagnostic,
+  PoseId,
   ProjectDocument,
   SceneObject,
 } from '../domain/models';
@@ -73,6 +78,8 @@ function getCommandLabel(cmd: EditorCommand): string {
       return 'Edit action';
     case 'applyArtworkDraft':
       return 'Apply artwork';
+    case 'batch':
+      return cmd.label ?? 'Edit';
     default:
       return cmd.type;
   }
@@ -85,6 +92,18 @@ function executeCommandMutation(
   const now = nowIso();
 
   switch (cmd.type) {
+    case 'batch': {
+      const changedIds: string[] = [];
+      for (const sub of cmd.commands) {
+        const res = executeCommandMutation(draft, sub);
+        if (!res.ok) return res;
+        for (const id of res.changedIds) {
+          if (!changedIds.includes(id)) changedIds.push(id);
+        }
+      }
+      return { ok: true, changedIds };
+    }
+
     case 'renameProject': {
       const trimmed = cmd.name.trim();
       if (!trimmed || trimmed.length > 120) {
@@ -272,9 +291,10 @@ function executeCommandMutation(
       if (!targetTrackId || !draft.tracks[targetTrackId]) {
         return { ok: false, diagnostics: [{ code: 'NO_VISUAL_TRACK', severity: 'error', message: 'No visual track available' }] };
       }
+      const indefinite = !cmd.range;
       const range = cmd.range ?? {
         startMs: 0,
-        endMs: scene.duration.mode === 'fixed' ? scene.duration.endMs : 5000,
+        endMs: 5000,
       };
       draft.objects[cmd.object.id] = cmd.object;
       const clipId = createId<'clip'>('clip');
@@ -284,6 +304,7 @@ function executeCommandMutation(
         kind: 'visual',
         objectId: cmd.object.id,
         range,
+        ...(indefinite ? { indefinite: true } : {}),
       };
       draft.tracks[targetTrackId]!.clipOrder.push(clipId);
       return { ok: true, changedIds: [cmd.object.id, clipId] };
@@ -544,6 +565,9 @@ function executeCommandMutation(
         }
       }
       clip.range = { startMs, endMs };
+      if (clip.kind === 'visual') {
+        clip.indefinite = cmd.indefinite ?? false;
+      }
       return { ok: true, changedIds: [cmd.clipId] };
     }
 
@@ -630,6 +654,226 @@ function executeCommandMutation(
       return { ok: true, changedIds: [cmd.asset.id] };
     }
 
+    case 'renameAsset': {
+      const asset = draft.assets[cmd.assetId];
+      if (!asset) return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Asset not found' }] };
+      const trimmed = cmd.name.trim();
+      if (!trimmed || trimmed.length > 120) {
+        return { ok: false, diagnostics: [{ code: 'INVALID_NAME', severity: 'error', message: 'Asset name must be 1–120 characters' }] };
+      }
+      asset.name = trimmed;
+      asset.updatedAt = now;
+      return { ok: true, changedIds: [cmd.assetId] };
+    }
+
+    case 'setAssetRole': {
+      const asset = draft.assets[cmd.assetId];
+      if (!asset) return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Asset not found' }] };
+      if (asset.kind === 'audio' || asset.kind === 'video') {
+        return { ok: false, diagnostics: [{ code: 'INVALID_ASSET_ROLE', severity: 'error', message: 'Cannot change type of audio/video asset' }] };
+      }
+      if (asset.kind === 'image') {
+        asset.role = cmd.role;
+        asset.updatedAt = now;
+        return { ok: true, changedIds: [cmd.assetId] };
+      }
+      if (asset.kind === 'artwork') {
+        if (cmd.role === 'character') {
+          let defaultPoseId = asset.defaultPoseId;
+          const poseIds = [...(asset.poseIds ?? [])];
+          if (!defaultPoseId || !draft.poses[defaultPoseId]) {
+            defaultPoseId = createId<'pose'>('pose');
+            draft.poses[defaultPoseId] = {
+              id: defaultPoseId,
+              characterAssetId: asset.id,
+              name: 'Idle',
+              artworkId: asset.artworkId,
+              origin: asset.origin === 'studio' ? 'studio' : 'custom',
+            };
+            poseIds.unshift(defaultPoseId);
+          }
+          draft.assets[asset.id] = {
+            id: asset.id,
+            name: asset.name,
+            origin: asset.origin,
+            tags: asset.tags,
+            createdAt: asset.createdAt,
+            updatedAt: now,
+            kind: 'character',
+            originalArtworkId: asset.artworkId,
+            defaultPoseId,
+            poseIds,
+            animationIds: [...(asset.animationIds ?? [])],
+          };
+          for (const obj of Object.values(draft.objects)) {
+            if (obj && obj.kind === 'artwork' && obj.assetId === asset.id) {
+              draft.objects[obj.id] = {
+                ...obj,
+                kind: 'character',
+                poseOverrideId: obj.poseOverrideId,
+              };
+            }
+          }
+        } else {
+          asset.role = cmd.role;
+          asset.updatedAt = now;
+        }
+        return { ok: true, changedIds: [cmd.assetId] };
+      }
+      if (asset.kind === 'character') {
+        if (cmd.role !== 'character') {
+          draft.assets[asset.id] = {
+            id: asset.id,
+            name: asset.name,
+            origin: asset.origin,
+            tags: asset.tags,
+            createdAt: asset.createdAt,
+            updatedAt: now,
+            kind: 'artwork',
+            role: cmd.role,
+            artworkId: asset.originalArtworkId,
+            defaultPoseId: asset.defaultPoseId,
+            poseIds: [...asset.poseIds],
+            animationIds: [...asset.animationIds],
+          };
+          for (const obj of Object.values(draft.objects)) {
+            if (obj && obj.kind === 'character' && obj.assetId === asset.id) {
+              draft.objects[obj.id] = {
+                ...obj,
+                kind: 'artwork',
+                poseOverrideId: obj.poseOverrideId,
+              };
+            }
+          }
+        }
+        return { ok: true, changedIds: [cmd.assetId] };
+      }
+      return { ok: true, changedIds: [cmd.assetId] };
+    }
+
+    case 'duplicateAsset': {
+      const src = draft.assets[cmd.assetId];
+      if (!src) return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Asset not found' }] };
+      const newAssetId = createId<'asset'>('asset');
+      const copyName = `${src.name} Copy`;
+      const artworkMap = new Map<ArtworkId, ArtworkId>();
+      const clonePlain = <T,>(val: T): T => structuredClone(isDraft(val) ? current(val) : val);
+      const cloneArtwork = (artId: ArtworkId): ArtworkId => {
+        const mapped = artworkMap.get(artId);
+        if (mapped) return mapped;
+        const orig = draft.artworks[artId];
+        const nextId = createId<'artwork'>('art');
+        artworkMap.set(artId, nextId);
+        if (orig) {
+          draft.artworks[nextId] = { ...clonePlain(orig), id: nextId };
+        }
+        return nextId;
+      };
+      const poseMap = new Map<PoseId, PoseId>();
+      const clonePoseList = (poseIds: PoseId[] | undefined): PoseId[] => {
+        const out: PoseId[] = [];
+        for (const pid of poseIds ?? []) {
+          const origPose = draft.poses[pid];
+          if (!origPose) continue;
+          const nextPoseId = createId<'pose'>('pose');
+          poseMap.set(pid, nextPoseId);
+          draft.poses[nextPoseId] = {
+            ...clonePlain(origPose),
+            id: nextPoseId,
+            characterAssetId: newAssetId,
+            artworkId: origPose.artworkId ? cloneArtwork(origPose.artworkId) : ('' as ArtworkId),
+            origin: 'custom',
+          };
+          out.push(nextPoseId);
+        }
+        return out;
+      };
+      const cloneAnimList = (animIds: AnimationId[] | undefined): AnimationId[] => {
+        const out: AnimationId[] = [];
+        for (const aid of animIds ?? []) {
+          const origAnim = draft.animations[aid];
+          if (!origAnim) continue;
+          const nextAnimId = createId<'animation'>('anim');
+          const nextSeq = origAnim.sequence.map((pid) => poseMap.get(pid) ?? pid);
+          const nextFrames = origAnim.frames?.map((f) => ({
+            ...f,
+            id: createId('frame'),
+            poseId: poseMap.get(f.poseId) ?? f.poseId,
+          }));
+          draft.animations[nextAnimId] = {
+            ...clonePlain(origAnim),
+            id: nextAnimId,
+            characterAssetId: newAssetId,
+            origin: 'custom',
+            sequence: nextSeq,
+            ...(nextFrames ? { frames: nextFrames } : {}),
+          };
+          out.push(nextAnimId);
+        }
+        return out;
+      };
+
+      if (src.kind === 'artwork') {
+        const nextArtId = cloneArtwork(src.artworkId);
+        const nextPoseIds = clonePoseList(src.poseIds);
+        const nextAnimIds = cloneAnimList(src.animationIds);
+        draft.assets[newAssetId] = {
+          ...clonePlain(src),
+          id: newAssetId,
+          name: copyName,
+          origin: 'uploaded',
+          tags: src.tags.filter((t) => !t.startsWith('library:')),
+          createdAt: now,
+          updatedAt: now,
+          artworkId: nextArtId,
+          ...(src.defaultPoseId ? { defaultPoseId: poseMap.get(src.defaultPoseId) ?? nextPoseIds[0] } : {}),
+          ...(nextPoseIds.length > 0 ? { poseIds: nextPoseIds } : {}),
+          ...(nextAnimIds.length > 0 ? { animationIds: nextAnimIds } : {}),
+        };
+      } else if (src.kind === 'character') {
+        const nextOrigArtId = cloneArtwork(src.originalArtworkId);
+        const nextPoseIds = clonePoseList(src.poseIds);
+        const nextAnimIds = cloneAnimList(src.animationIds);
+        draft.assets[newAssetId] = {
+          ...clonePlain(src),
+          id: newAssetId,
+          name: copyName,
+          origin: 'uploaded',
+          tags: src.tags.filter((t) => !t.startsWith('library:')),
+          createdAt: now,
+          updatedAt: now,
+          originalArtworkId: nextOrigArtId,
+          defaultPoseId: poseMap.get(src.defaultPoseId) ?? nextPoseIds[0]!,
+          poseIds: nextPoseIds,
+          animationIds: nextAnimIds,
+        };
+      } else if (src.kind === 'image') {
+        const nextPoseIds = clonePoseList(src.poseIds);
+        const nextAnimIds = cloneAnimList(src.animationIds);
+        draft.assets[newAssetId] = {
+          ...clonePlain(src),
+          id: newAssetId,
+          name: copyName,
+          origin: 'uploaded',
+          createdAt: now,
+          updatedAt: now,
+          ...(src.defaultPoseId ? { defaultPoseId: poseMap.get(src.defaultPoseId) ?? nextPoseIds[0] } : {}),
+          ...(nextPoseIds.length > 0 ? { poseIds: nextPoseIds } : {}),
+          ...(nextAnimIds.length > 0 ? { animationIds: nextAnimIds } : {}),
+        };
+      } else {
+        draft.assets[newAssetId] = {
+          ...clonePlain(src),
+          id: newAssetId,
+          name: copyName,
+          origin: 'uploaded',
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+      return { ok: true, changedIds: [newAssetId] };
+    }
+
     case 'deleteAsset': {
       const asset = draft.assets[cmd.assetId];
       if (!asset) return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Asset not found' }] };
@@ -647,14 +891,153 @@ function executeCommandMutation(
       return { ok: true, changedIds: [cmd.assetId] };
     }
 
+    case 'addPosesToAsset': {
+      const asset = draft.assets[cmd.assetId];
+      if (!asset || (asset.kind !== 'character' && asset.kind !== 'artwork' && asset.kind !== 'image')) {
+        return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Pose-capable asset not found' }] };
+      }
+      for (const art of cmd.artworks ?? []) {
+        draft.artworks[art.id] = art;
+      }
+      if (!asset.poseIds) asset.poseIds = [];
+      // Ensure original artwork/image is registered as the default pose first
+      if (!asset.defaultPoseId || !draft.poses[asset.defaultPoseId]) {
+        const defId = createId<'pose'>('pose');
+        const defPose: CharacterPose =
+          asset.kind === 'character'
+            ? {
+                id: defId,
+                characterAssetId: asset.id,
+                name: 'Idle',
+                artworkId: asset.originalArtworkId,
+                origin: asset.origin === 'studio' ? 'studio' : 'custom',
+                registration: { x: 0.5, y: 1 },
+              }
+            : asset.kind === 'artwork'
+            ? {
+                id: defId,
+                characterAssetId: asset.id,
+                name: 'Idle',
+                artworkId: asset.artworkId,
+                origin: asset.origin === 'studio' ? 'studio' : 'custom',
+                registration: { x: 0.5, y: 1 },
+              }
+            : {
+                id: defId,
+                characterAssetId: asset.id,
+                name: 'Idle',
+                artworkId: '' as ArtworkId,
+                imageSource: asset.source,
+                intrinsicSize: asset.intrinsicSize,
+                origin: 'custom',
+                registration: { x: 0.5, y: 1 },
+              };
+        draft.poses[defId] = defPose;
+        asset.defaultPoseId = defId;
+        if (!asset.poseIds.includes(defId)) asset.poseIds.unshift(defId);
+      }
+      const changed: string[] = [asset.id];
+      for (const p of cmd.poses) {
+        draft.poses[p.id] = p;
+        if (!asset.poseIds.includes(p.id)) asset.poseIds.push(p.id);
+        changed.push(p.id);
+      }
+      asset.updatedAt = now;
+      return { ok: true, changedIds: changed };
+    }
+
+    case 'updatePose': {
+      const pose = draft.poses[cmd.poseId];
+      if (!pose) return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Pose not found' }] };
+      Object.assign(pose, cmd.patch);
+      return { ok: true, changedIds: [cmd.poseId] };
+    }
+
+    case 'reorderPoses': {
+      const asset = draft.assets[cmd.assetId];
+      if (!asset || (asset.kind !== 'character' && asset.kind !== 'artwork' && asset.kind !== 'image')) {
+        return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Pose-capable asset not found' }] };
+      }
+      asset.poseIds = [...cmd.poseIds];
+      asset.updatedAt = now;
+      return { ok: true, changedIds: [asset.id] };
+    }
+
+    case 'deletePose': {
+      const asset = draft.assets[cmd.assetId];
+      const pose = draft.poses[cmd.poseId];
+      if (!asset || !pose || (asset.kind !== 'character' && asset.kind !== 'artwork' && asset.kind !== 'image')) {
+        return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Pose or asset not found' }] };
+      }
+      if (asset.defaultPoseId === cmd.poseId && !cmd.replacementPoseId) {
+        return { ok: false, diagnostics: [{ code: 'DEFAULT_POSE_PROTECTED', severity: 'error', message: 'Default pose cannot be deleted without a replacement' }] };
+      }
+      const refAnims = Object.values(draft.animations).filter(
+        (a): a is CharacterAnimation => Boolean(a && (a.sequence.includes(cmd.poseId) || a.frames?.some((f) => f.poseId === cmd.poseId)))
+      );
+      const refActions = Object.values(draft.actions).filter(
+        (act): act is NonNullable<typeof act> =>
+          Boolean(
+            act &&
+              (('type' in act.spec && act.spec.type === 'changePose' && act.spec.poseId === cmd.poseId) ||
+                act.channelTracks.some((ch) => ch.property === 'pose' && ch.keyframes.some((k) => k.value === cmd.poseId)))
+          )
+      );
+      if ((refAnims.length > 0 || refActions.length > 0) && !cmd.replacementPoseId) {
+        return {
+          ok: false,
+          diagnostics: [
+            ...refAnims.map((a) => ({ code: 'REFERENCE_EXISTS', severity: 'error' as const, message: `Used in animation "${a.name}"`, entityId: a.id })),
+            ...refActions.map((a) => ({ code: 'REFERENCE_EXISTS', severity: 'error' as const, message: `Used in timeline "${a.name}"`, entityId: a.id })),
+          ],
+        };
+      }
+      if (cmd.replacementPoseId) {
+        for (const a of refAnims) {
+          a.sequence = a.sequence.map((pid) => (pid === cmd.poseId ? cmd.replacementPoseId! : pid));
+          if (a.frames) {
+            a.frames = a.frames.map((f) => (f.poseId === cmd.poseId ? { ...f, poseId: cmd.replacementPoseId! } : f));
+          }
+        }
+        for (const act of refActions) {
+          if ('type' in act.spec && act.spec.type === 'changePose' && act.spec.poseId === cmd.poseId) {
+            act.spec.poseId = cmd.replacementPoseId;
+          }
+          for (const ch of act.channelTracks) {
+            if (ch.property === 'pose') {
+              ch.keyframes = ch.keyframes.map((k) =>
+                k.value === cmd.poseId ? { ...k, value: cmd.replacementPoseId! } : k
+              );
+            }
+          }
+        }
+        for (const obj of Object.values(draft.objects)) {
+          if (obj && 'poseOverrideId' in obj && obj.poseOverrideId === cmd.poseId) {
+            obj.poseOverrideId = cmd.replacementPoseId;
+          }
+        }
+        if (asset.defaultPoseId === cmd.poseId) {
+          asset.defaultPoseId = cmd.replacementPoseId;
+        }
+      }
+      asset.poseIds = (asset.poseIds ?? []).filter((id) => id !== cmd.poseId);
+      delete draft.poses[cmd.poseId];
+      asset.updatedAt = now;
+      return { ok: true, changedIds: [asset.id, cmd.poseId] };
+    }
+
     case 'addAnimation': {
-      if (cmd.animation.sequence.length < 2) {
-        return { ok: false, diagnostics: [{ code: 'INVALID_SEQUENCE', severity: 'error', message: 'Animation requires at least 2 poses' }] };
+      const distinctCount = new Set(cmd.animation.sequence).size;
+      if (cmd.animation.sequence.length < 2 || distinctCount < 2) {
+        return { ok: false, diagnostics: [{ code: 'INVALID_SEQUENCE', severity: 'error', message: 'Animation requires at least 2 frames with 2 distinct poses' }] };
       }
       draft.animations[cmd.animation.id] = cmd.animation;
-      const char = draft.assets[cmd.animation.characterAssetId];
-      if (char?.kind === 'character' && !char.animationIds.includes(cmd.animation.id)) {
-        char.animationIds.push(cmd.animation.id);
+      const owner = draft.assets[cmd.animation.characterAssetId];
+      if (owner && (owner.kind === 'character' || owner.kind === 'artwork' || owner.kind === 'image')) {
+        owner.animationIds ??= [];
+        if (!owner.animationIds.includes(cmd.animation.id)) {
+          owner.animationIds.push(cmd.animation.id);
+        }
       }
       return { ok: true, changedIds: [cmd.animation.id] };
     }
@@ -666,12 +1049,53 @@ function executeCommandMutation(
       return { ok: true, changedIds: [cmd.animationId] };
     }
 
+    case 'duplicateAnimation': {
+      const orig = draft.animations[cmd.animationId];
+      if (!orig) return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Animation not found' }] };
+      const nextId = createId<'animation'>('anim');
+      draft.animations[nextId] = {
+        ...structuredClone(orig),
+        id: nextId,
+        name: `${orig.name} Copy`,
+        origin: 'custom',
+        ...(orig.frames ? { frames: orig.frames.map((f) => ({ ...f, id: createId('frame') })) } : {}),
+      };
+      const owner = draft.assets[orig.characterAssetId];
+      if (owner && (owner.kind === 'character' || owner.kind === 'artwork' || owner.kind === 'image')) {
+        owner.animationIds ??= [];
+        owner.animationIds.push(nextId);
+      }
+      return { ok: true, changedIds: [nextId] };
+    }
+
     case 'deleteAnimation': {
       const anim = draft.animations[cmd.animationId];
       if (!anim) return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Animation not found' }] };
-      const char = draft.assets[anim.characterAssetId];
-      if (char?.kind === 'character') {
-        char.animationIds = char.animationIds.filter((id) => id !== cmd.animationId);
+      const refActions = Object.values(draft.actions).filter(
+        (act): act is NonNullable<typeof act> =>
+          Boolean(act && 'type' in act.spec && act.spec.type === 'playAnimation' && act.spec.animationId === cmd.animationId)
+      );
+      if (refActions.length > 0 && !cmd.removeInstances) {
+        return {
+          ok: false,
+          diagnostics: refActions.map((a) => ({
+            code: 'REFERENCE_EXISTS',
+            severity: 'error',
+            message: `Applied on timeline (${a.name})`,
+            entityId: a.id,
+          })),
+        };
+      }
+      if (cmd.removeInstances) {
+        for (const act of refActions) {
+          const sc = draft.scenes[act.sceneId];
+          if (sc) sc.scheduledActionOrder = sc.scheduledActionOrder.filter((id) => id !== act.id);
+          delete draft.actions[act.id];
+        }
+      }
+      const owner = draft.assets[anim.characterAssetId];
+      if (owner && (owner.kind === 'character' || owner.kind === 'artwork' || owner.kind === 'image')) {
+        owner.animationIds = (owner.animationIds ?? []).filter((id) => id !== cmd.animationId);
       }
       delete draft.animations[cmd.animationId];
       return { ok: true, changedIds: [cmd.animationId] };
@@ -708,6 +1132,11 @@ function executeCommandMutation(
           const trk = draft.tracks[clip.trackId];
           if (trk) trk.clipOrder = trk.clipOrder.filter((id) => id !== clip.id);
           delete draft.clips[clip.id];
+        }
+      }
+      for (const rule of Object.values(draft.rules)) {
+        if (rule && 'activityId' in rule.trigger && rule.trigger.activityId === cmd.activityId) {
+          delete draft.rules[rule.id];
         }
       }
       delete draft.activities[cmd.activityId];

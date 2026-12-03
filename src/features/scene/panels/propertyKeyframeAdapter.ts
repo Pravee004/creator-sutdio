@@ -7,6 +7,7 @@ import type {
   ProjectDocument,
   SceneId,
   SceneObject,
+  Transform,
 } from '../../../domain/models';
 import { getObjectClip, getObjectLocalActions } from '../../../engines/timeline';
 import type { KeyframeState } from '../../../components/ui/KeyframeButton';
@@ -77,7 +78,7 @@ export function getPropertyKeyframeContext(
 
   const clip = getObjectClip(doc, obj.id);
   const clipStart = clip?.range.startMs ?? 0;
-  const clipEnd = clip?.range.endMs ?? Number.POSITIVE_INFINITY;
+  const clipEnd = clip?.kind === 'visual' && clip.indefinite ? Number.POSITIVE_INFINITY : (clip?.range.endMs ?? Number.POSITIVE_INFINITY);
   const inClipBounds = playheadMs >= clipStart && playheadMs <= clipEnd;
   const localTimeMs = Math.max(0, Math.round(playheadMs - clipStart));
 
@@ -310,4 +311,291 @@ export function commitPropertyValue(
   }
 
   applyBaseUpdate();
+}
+
+export type TransformPropertyKey = 'position' | 'scale' | 'rotation' | 'width' | 'height';
+
+export interface TransformCommitItem {
+  obj: SceneObject;
+  preTransform: Transform;
+  nextTransform: Transform;
+  changedProps: Partial<Record<TransformPropertyKey, boolean>>;
+}
+
+export function hasPropertyKeyframes(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  objectId: SceneObject['id'],
+  property: TrackableProperty
+): boolean {
+  const action = findPropertyKeyframeAction(doc, sceneId, objectId);
+  const ch = action?.channelTracks.find((c) => c.property === property);
+  return Boolean(ch && ch.keyframes.length > 0);
+}
+
+function roundTo3(val: number): number {
+  return Math.round(val * 1000) / 1000;
+}
+
+function adjustScaleAxis(baseVal: number, preVal: number, nextVal: number): number {
+  if (Math.abs(preVal) > 1e-6) {
+    const ratio = nextVal / preVal;
+    const scaled = roundTo3(baseVal * ratio);
+    return baseVal > 0 && ratio > 0 ? Math.max(0.01, scaled) : scaled;
+  }
+  return roundTo3(baseVal + (nextVal - preVal));
+}
+
+function getTransformPropValue(t: Transform, prop: TransformPropertyKey): number | string {
+  switch (prop) {
+    case 'position':
+      return JSON.stringify(t.position);
+    case 'scale':
+      return JSON.stringify(t.scale ?? { x: 1, y: 1 });
+    case 'rotation':
+      return t.rotationDeg;
+    case 'width':
+      return t.size.width;
+    case 'height':
+      return t.size.height;
+  }
+}
+
+export function commitTransformProperties(
+  doc: ProjectDocument,
+  sceneId: SceneId,
+  items: TransformCommitItem[],
+  playheadMs: Ms,
+  autoKeyframe: boolean,
+  dispatch: (cmd: EditorCommand, label?: string) => void,
+  label = 'Transform'
+): void {
+  const commands: EditorCommand[] = [];
+  const propsOrder: TransformPropertyKey[] = ['position', 'scale', 'rotation', 'width', 'height'];
+
+  for (const item of items) {
+    const { obj, preTransform, nextTransform, changedProps } = item;
+    const activeProps = propsOrder.filter((p) => changedProps[p]);
+    if (activeProps.length === 0) continue;
+
+    const clip = getObjectClip(doc, obj.id);
+    const clipStart = clip?.range.startMs ?? 0;
+    const clipEnd =
+      clip?.kind === 'visual' && clip.indefinite
+        ? Number.POSITIVE_INFINITY
+        : (clip?.range.endMs ?? Number.POSITIVE_INFINITY);
+    const inClipBounds = playheadMs >= clipStart && playheadMs <= clipEnd;
+    const localTimeMs = Math.max(0, Math.round(playheadMs - clipStart));
+
+    if (autoKeyframe && inClipBounds && !obj.editorLocked) {
+      const action = findPropertyKeyframeAction(doc, sceneId, obj.id);
+      const nextChannels: AnimationChannel[] = action ? structuredClone(action.channelTracks) : [];
+      let maxTime = 0;
+
+      for (const prop of activeProps) {
+        const nextVal = getTransformPropValue(nextTransform, prop);
+        const preVal = getTransformPropValue(preTransform, prop);
+        maxTime = Math.max(maxTime, localTimeMs);
+
+        const chIdx = nextChannels.findIndex((c) => c.property === prop);
+        const existingCh = chIdx >= 0 ? nextChannels[chIdx]! : undefined;
+        const nextKeys: Keyframe<number | string>[] = existingCh ? [...existingCh.keyframes] : [];
+
+        const matchIdx = nextKeys.findIndex(
+          (k) => Math.abs(k.timeMs - localTimeMs) <= TIME_MATCH_TOLERANCE_MS
+        );
+        if (matchIdx >= 0) {
+          nextKeys[matchIdx] = { ...nextKeys[matchIdx]!, value: nextVal };
+        } else {
+          if (nextKeys.length === 0 && localTimeMs > 0) {
+            nextKeys.push({
+              id: createId<'keyframe'>('key'),
+              timeMs: 0,
+              value: preVal,
+              easingToNext: 'linear' as const,
+            });
+          }
+          nextKeys.push({
+            id: createId<'keyframe'>('key'),
+            timeMs: localTimeMs,
+            value: nextVal,
+            easingToNext: 'linear' as const,
+          });
+        }
+        nextKeys.sort((a, b) => a.timeMs - b.timeMs);
+
+        const updatedCh: AnimationChannel = {
+          id: existingCh?.id ?? createId('channel'),
+          property: prop,
+          keyframes: nextKeys,
+        };
+        if (chIdx >= 0) nextChannels[chIdx] = updatedCh;
+        else nextChannels.push(updatedCh);
+      }
+
+      if (!action) {
+        const clipDuration = clip ? Math.max(200, clip.range.endMs - clip.range.startMs) : 5000;
+        commands.push({
+          type: 'addAction',
+          action: {
+            id: createId<'action'>('actn'),
+            sceneId,
+            name: 'Property: Keyframes',
+            enabled: true,
+            target: { kind: 'object', objectId: obj.id },
+            schedule: {
+              kind: 'objectTime',
+              ownerObjectId: obj.id,
+              timing: {
+                kind: 'range',
+                range: { startMs: 0, endMs: Math.max(clipDuration, maxTime + 100) },
+                easing: 'linear',
+              },
+            },
+            channelTracks: nextChannels,
+            endBehavior: 'hold',
+            category: 'appearance',
+            spec: { type: 'changeOpacity', opacity: obj.opacity, transition: { kind: 'instant' } },
+          },
+        });
+      } else {
+        const nextSchedule =
+          action.schedule.timing.kind === 'range' &&
+          (maxTime > action.schedule.timing.range.endMs || clipStart < 0)
+            ? {
+                ...action.schedule,
+                timing: {
+                  ...action.schedule.timing,
+                  range: {
+                    startMs: action.schedule.timing.range.startMs,
+                    endMs: Math.max(action.schedule.timing.range.endMs, maxTime + 100),
+                  },
+                },
+              }
+            : action.schedule;
+        commands.push({
+          type: 'replaceAction',
+          actionId: action.id,
+          next: {
+            ...action,
+            schedule: nextSchedule,
+            channelTracks: nextChannels,
+          },
+        });
+      }
+      continue;
+    }
+
+    // Auto-keyframe OFF (or outside clip bounds):
+    // Apply deltas/ratios to base transform AND any existing keyframes on each changed property.
+    const nextBase = structuredClone(obj.transform);
+    const action = findPropertyKeyframeAction(doc, sceneId, obj.id);
+    const nextChannels = action ? structuredClone(action.channelTracks) : [];
+    let actionModified = false;
+
+    for (const prop of activeProps) {
+      const ch = nextChannels.find((c) => c.property === prop);
+      if (prop === 'position') {
+        const dx = nextTransform.position.x - preTransform.position.x;
+        const dy = nextTransform.position.y - preTransform.position.y;
+        nextBase.position = {
+          x: Math.round(obj.transform.position.x + dx),
+          y: Math.round(obj.transform.position.y + dy),
+        };
+        if (ch && ch.keyframes.length > 0) {
+          ch.keyframes = ch.keyframes.map((k) => {
+            try {
+              const pt = JSON.parse(String(k.value)) as { x: number; y: number };
+              return {
+                ...k,
+                value: JSON.stringify({
+                  x: Math.round(pt.x + dx),
+                  y: Math.round(pt.y + dy),
+                }),
+              };
+            } catch {
+              return k;
+            }
+          });
+          actionModified = true;
+        }
+      } else if (prop === 'scale') {
+        const preS = preTransform.scale ?? { x: 1, y: 1 };
+        const nextS = nextTransform.scale ?? { x: 1, y: 1 };
+        const baseS = obj.transform.scale ?? { x: 1, y: 1 };
+        nextBase.scale = {
+          x: adjustScaleAxis(baseS.x, preS.x, nextS.x),
+          y: adjustScaleAxis(baseS.y, preS.y, nextS.y),
+        };
+        if (ch && ch.keyframes.length > 0) {
+          ch.keyframes = ch.keyframes.map((k) => {
+            try {
+              const sc = JSON.parse(String(k.value)) as { x: number; y: number };
+              return {
+                ...k,
+                value: JSON.stringify({
+                  x: adjustScaleAxis(sc.x, preS.x, nextS.x),
+                  y: adjustScaleAxis(sc.y, preS.y, nextS.y),
+                }),
+              };
+            } catch {
+              return k;
+            }
+          });
+          actionModified = true;
+        }
+      } else if (prop === 'rotation') {
+        const dRot = nextTransform.rotationDeg - preTransform.rotationDeg;
+        nextBase.rotationDeg = roundTo3(obj.transform.rotationDeg + dRot);
+        if (ch && ch.keyframes.length > 0) {
+          ch.keyframes = ch.keyframes.map((k) => ({
+            ...k,
+            value: roundTo3(Number(k.value) + dRot),
+          }));
+          actionModified = true;
+        }
+      } else if (prop === 'width') {
+        const rw =
+          preTransform.size.width > 1e-6 ? nextTransform.size.width / preTransform.size.width : 1;
+        nextBase.size.width = Math.max(16, Math.round(obj.transform.size.width * rw));
+        if (ch && ch.keyframes.length > 0) {
+          ch.keyframes = ch.keyframes.map((k) => ({
+            ...k,
+            value: Math.max(16, Math.round(Number(k.value) * rw)),
+          }));
+          actionModified = true;
+        }
+      } else if (prop === 'height') {
+        const rh =
+          preTransform.size.height > 1e-6 ? nextTransform.size.height / preTransform.size.height : 1;
+        nextBase.size.height = Math.max(16, Math.round(obj.transform.size.height * rh));
+        if (ch && ch.keyframes.length > 0) {
+          ch.keyframes = ch.keyframes.map((k) => ({
+            ...k,
+            value: Math.max(16, Math.round(Number(k.value) * rh)),
+          }));
+          actionModified = true;
+        }
+      }
+    }
+
+    commands.push({
+      type: 'transformObjects',
+      objectIds: [obj.id],
+      transforms: [nextBase],
+    });
+    if (action && actionModified) {
+      commands.push({
+        type: 'replaceAction',
+        actionId: action.id,
+        next: { ...action, channelTracks: nextChannels },
+      });
+    }
+  }
+
+  if (commands.length === 1) {
+    dispatch(commands[0]!, label);
+  } else if (commands.length > 1) {
+    dispatch({ type: 'batch', commands, label }, label);
+  }
 }

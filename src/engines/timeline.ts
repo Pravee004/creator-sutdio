@@ -33,12 +33,9 @@ export function getEffectiveSceneDuration(doc: ProjectDocument, sceneId: SceneId
   const scene = doc.scenes[sceneId];
   if (!scene) return DEFAULT_AUTO_SCENE_DURATION_MS;
 
-  if (scene.duration.mode === 'fixed') {
-    return Math.max(33, Math.round(scene.duration.endMs));
-  }
-
   let maxEnd = 0;
   let hasRelevant = false;
+  const clipStartByObject = new Map<ObjectId, Ms>();
 
   for (const tid of scene.trackOrder) {
     const track = doc.tracks[tid];
@@ -48,6 +45,13 @@ export function getEffectiveSceneDuration(doc: ProjectDocument, sceneId: SceneId
       const clip = doc.clips[cid];
       if (!clip) continue;
       hasRelevant = true;
+      if (clip.kind === 'visual') {
+        clipStartByObject.set(clip.objectId, clip.range.startMs);
+        if (clip.indefinite) {
+          if (clip.range.startMs > maxEnd) maxEnd = clip.range.startMs;
+          continue;
+        }
+      }
       if (clip.range.endMs > maxEnd) {
         maxEnd = clip.range.endMs;
       }
@@ -57,14 +61,44 @@ export function getEffectiveSceneDuration(doc: ProjectDocument, sceneId: SceneId
   for (const aid of scene.scheduledActionOrder) {
     const action = doc.actions[aid];
     if (!action || !action.enabled) continue;
+
+    const isKeyframeContainer =
+      action.name.startsWith('Property:') || action.name.startsWith('Effect:');
+
     if (action.schedule.kind === 'sceneTime') {
       hasRelevant = true;
-      const end =
-        action.schedule.timing.kind === 'range'
-          ? action.schedule.timing.range.endMs
-          : action.schedule.timing.atMs;
-      if (end > maxEnd) maxEnd = end;
+      if (!isKeyframeContainer) {
+        const end =
+          action.schedule.timing.kind === 'range'
+            ? action.schedule.timing.range.endMs
+            : action.schedule.timing.atMs;
+        if (end > maxEnd) maxEnd = end;
+      }
+      for (const ch of action.channelTracks) {
+        for (const kf of ch.keyframes) {
+          if (kf.timeMs > maxEnd) maxEnd = kf.timeMs;
+        }
+      }
+    } else if (action.schedule.kind === 'objectTime') {
+      const origin = clipStartByObject.get(action.schedule.ownerObjectId) ?? 0;
+      hasRelevant = true;
+      if (!isKeyframeContainer) {
+        const localEnd =
+          action.schedule.timing.kind === 'range'
+            ? action.schedule.timing.range.endMs
+            : action.schedule.timing.atMs;
+        if (origin + localEnd > maxEnd) maxEnd = origin + localEnd;
+      }
+      for (const ch of action.channelTracks) {
+        for (const kf of ch.keyframes) {
+          if (origin + kf.timeMs > maxEnd) maxEnd = origin + kf.timeMs;
+        }
+      }
     }
+  }
+
+  if (scene.duration.mode === 'fixed') {
+    return Math.max(33, Math.round(scene.duration.endMs), maxEnd);
   }
 
   return hasRelevant && maxEnd > 0 ? maxEnd : DEFAULT_AUTO_SCENE_DURATION_MS;
@@ -142,7 +176,9 @@ export function compileScene(doc: ProjectDocument, sceneId: SceneId): CompiledSc
         stackIndex: stackCounter++,
       });
       boundarySet.add(clip.range.startMs);
-      boundarySet.add(clip.range.endMs);
+      if (!clip.indefinite) {
+        boundarySet.add(clip.range.endMs);
+      }
     }
   }
 

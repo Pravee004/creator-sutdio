@@ -126,6 +126,33 @@
   cursor: move;
 }
 
+.cs-selection-box__handle {
+  cursor: nwse-resize;
+
+  &--ne,
+  &--sw {
+    cursor: nesw-resize;
+  }
+
+  &--n,
+  &--s {
+    cursor: ns-resize;
+  }
+
+  &--e,
+  &--w {
+    cursor: ew-resize;
+  }
+}
+
+.cs-selection-box__rotate-handle {
+  cursor: grab;
+
+  &:active {
+    cursor: grabbing;
+  }
+}
+
 .cs-canvas-caption {
   display: flex;
   justify-content: space-between;

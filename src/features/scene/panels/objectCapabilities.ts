@@ -54,9 +54,16 @@ export function resolveObjectCapabilities(
   const allEffectCapable = objects.every((o) => o.kind !== 'video');
 
   const single = !isMulti ? objects[0] : undefined;
-  const charAsset = single?.kind === 'character' ? doc.assets[single.assetId] : undefined;
-  const hasPoses =
-    charAsset?.kind === 'character' && charAsset.poseIds.some((pid) => Boolean(doc.poses[pid]));
+  const ownerAsset =
+    single && (single.kind === 'character' || single.kind === 'artwork' || single.kind === 'image')
+      ? doc.assets[single.assetId]
+      : undefined;
+  const isPoseCapable = Boolean(
+    ownerAsset &&
+      (ownerAsset.kind === 'character' ||
+        ownerAsset.kind === 'artwork' ||
+        ownerAsset.kind === 'image')
+  );
 
   return {
     isMulti,
@@ -72,6 +79,6 @@ export function resolveObjectCapabilities(
     effects: allEffectCapable,
     // Do not show fake shared animations or poses on multi-selection
     animations: !isMulti,
-    pose: Boolean(!isMulti && hasPoses),
+    pose: Boolean(!isMulti && isPoseCapable),
   };
 }

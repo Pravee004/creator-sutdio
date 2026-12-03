@@ -7,6 +7,7 @@ import { ClipTiming } from './ClipTiming';
 import { AudioProperties } from './AudioProperties';
 import { ActivitySetup } from './ActivitySetup';
 import { ObjectInspector } from './ObjectInspector';
+import { BackdropPoseSection } from './BackdropPoseSection';
 import React, { useState } from 'react';
 import {
   ChevronLeft,
@@ -14,6 +15,7 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Play,
+  RotateCcw,
   Trash2,
 } from 'lucide-react';
 import { createId } from '../../../domain/ids';
@@ -271,12 +273,91 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
             options={[{value:'horizontal',label:'X'},{value:'vertical',label:'Y'},{value:'both',label:'XY'},{value:'rotation',label:'Rotate'}]} onChange={axis => {
               if(action.spec.type === 'shake') dispatch({type:'replaceAction',actionId:action.id,next:{...action,spec:{...action.spec,axis}}});
             }}/>}
-          {action.category==='character' && action.spec.type==='playAnimation' && <label className="cs-role-field">Sequence
-            <select aria-label="Assigned animation" value={action.spec.animationId} onChange={e=>{const anim=Object.values(doc.animations).find(a=>a?.id===e.target.value);
-              if(anim)dispatch({type:'replaceAction',actionId:action.id,next:{...action,name:'Play '+anim.name,spec:{type:'playAnimation',animationId:anim.id}}});}}>
-              {Object.values(doc.animations).filter(a=>{const obj=action.target.kind==='object'?doc.objects[action.target.objectId]:undefined;
-                return a && obj?.kind==='character' && a.characterAssetId===obj.assetId;}).map(a=>a&&<option key={a.id} value={a.id}>{a.name}</option>)}
-            </select></label>}
+          {action.category==='character' && action.spec.type==='playAnimation' && (() => {
+            const speed = Math.max(0.25, Math.min(3, action.spec.speedMultiplier ?? 1));
+            const updateSpeed = (nextVal: number) => {
+              const clamped = Math.round(Math.max(0.25, Math.min(3, nextVal)) * 100) / 100;
+              dispatch({
+                type: 'replaceAction',
+                actionId: action.id,
+                next: {
+                  ...action,
+                  spec: { ...action.spec, type: 'playAnimation', speedMultiplier: clamped },
+                },
+              }, `Set speed ${clamped}×`);
+            };
+            return (
+              <>
+                <label className="cs-role-field">Sequence
+                  <select aria-label="Assigned animation" value={action.spec.animationId} onChange={e=>{const anim=Object.values(doc.animations).find(a=>a?.id===e.target.value);
+                    if(anim)dispatch({type:'replaceAction',actionId:action.id,next:{...action,name:'Play '+anim.name,spec:{type:'playAnimation',animationId:anim.id,speedMultiplier:action.spec.type==='playAnimation'?action.spec.speedMultiplier:undefined}}});}}>
+                    {Object.values(doc.animations).filter(a=>{
+                      if (!a) return false;
+                      if (action.target.kind === 'scene') {
+                        const sc = doc.scenes[action.target.sceneId];
+                        return sc?.background.kind === 'asset' && a.characterAssetId === sc.background.assetId;
+                      }
+                      const obj=action.target.kind==='object'?doc.objects[action.target.objectId]:undefined;
+                      return Boolean(obj && (obj.kind==='character'||obj.kind==='artwork'||obj.kind==='image') && a.characterAssetId===obj.assetId);
+                    }).map(a=>a&&<option key={a.id} value={a.id}>{a.name}</option>)}
+                  </select>
+                </label>
+                <div className="cs-speed-control" role="group" aria-label="Animation speed">
+                  <div className="cs-speed-control__header">
+                    <span className="cs-speed-control__label">Speed</span>
+                    <div className="cs-speed-control__value-wrap">
+                      <input
+                        type="number"
+                        className="cs-speed-control__number"
+                        aria-label="Speed multiplier"
+                        min={0.25}
+                        max={3}
+                        step={0.05}
+                        value={speed}
+                        onChange={(e) => {
+                          const parsed = Number(e.target.value);
+                          if (Number.isFinite(parsed) && parsed > 0) updateSpeed(parsed);
+                        }}
+                      />
+                      <span className="cs-speed-control__unit">×</span>
+                      <button
+                        type="button"
+                        className="cs-tool-btn cs-speed-control__reset"
+                        title="Reset speed to 1×"
+                        aria-label="Reset speed"
+                        disabled={speed === 1}
+                        onClick={() => updateSpeed(1)}
+                      >
+                        <RotateCcw size={12} />
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    className="cs-speed-control__slider"
+                    aria-label="Speed slider"
+                    min={0.25}
+                    max={3}
+                    step={0.05}
+                    value={speed}
+                    onChange={(e) => updateSpeed(Number(e.target.value))}
+                  />
+                  <div className="cs-speed-control__presets">
+                    {([0.5, 1, 1.5, 2] as const).map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={`cs-panel-content__pill ${Math.abs(speed - preset) < 0.01 ? 'cs-panel-content__pill--active' : ''}`}
+                        onClick={() => updateSpeed(preset)}
+                      >
+                        {preset}×
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            );
+          })()}
           <OpacityKeyframes key={action.id} action={action} doc={doc}/>
           {action.category === 'appearance' && !action.channelTracks.some(c=>c.property==='opacity' && c.keyframes.length) && <AppearancePresets action={action}/>}
           {action.category === 'appearance' && action.spec.type === 'changeColor' && <ColorPicker label="Target color" value={action.spec.color}
@@ -292,7 +373,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
               <ImageThumbnail asset={asset}/><span>{asset.name}</span></button>)}
           </div>}
           {action.category === 'appearance' && action.spec.type === 'changePose' && <div className="cs-pose-sequence__frames">
-            {Object.values(doc.poses).filter(p=>{const obj=action.target.kind==='object'?doc.objects[action.target.objectId]:undefined;return p && obj?.kind==='character' && p.characterAssetId===obj.assetId;})
+            {Object.values(doc.poses).filter(p=>{const obj=action.target.kind==='object'?doc.objects[action.target.objectId]:undefined;return p && obj && (obj.kind==='character'||obj.kind==='artwork'||obj.kind==='image') && p.characterAssetId===obj.assetId;})
               .map(p=>p && <button type="button" key={p.id} className="cs-pose-sequence__frame" aria-pressed={action.spec.type==='changePose'&&p.id===action.spec.poseId}
               onClick={()=>{if(action.spec.type==='changePose')dispatch({type:'replaceAction',actionId:action.id,next:{...action,spec:{...action.spec,poseId:p.id}}});}}>
               <ArtworkThumbnail artwork={doc.artworks[p.artworkId]}/><span>{p.name}</span></button>)}
@@ -684,40 +765,6 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
           value={scene.name}
           onChange={(e) => dispatch({ type: 'renameScene', sceneId: scene.id, name: e.target.value })}
         />
-        <SegmentedControl
-          ariaLabel="Duration mode"
-          value={scene.duration.mode}
-          options={[
-            { value: 'auto', label: 'Auto Duration' },
-            { value: 'fixed', label: 'Fixed' },
-          ]}
-          onChange={(mode) =>
-            dispatch({
-              type: 'updateScene',
-              sceneId: scene.id,
-              patch: {
-                duration: mode === 'auto' ? { mode: 'auto' } : { mode: 'fixed', endMs: 10000 },
-              },
-            })
-          }
-        />
-        {scene.duration.mode === 'fixed' && (
-          <NumericScrubInput
-            label="Length"
-            value={scene.duration.endMs / 1000}
-            min={1}
-            max={300}
-            step={0.5}
-            unit="s"
-            onChange={(sec) =>
-              dispatch({
-                type: 'updateScene',
-                sceneId: scene.id,
-                patch: { duration: { mode: 'fixed', endMs: Math.round(sec * 1000) } },
-              })
-            }
-          />
-        )}
       </PropertySection>
 
       <PropertySection title="Backdrop">
@@ -748,6 +795,8 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
           </div>
         )}
       </PropertySection>
+
+      {scene.background.kind === 'asset' && <BackdropPoseSection doc={doc} scene={scene} />}
 
       <PropertySection title="Navigation">
         <div className="cs-prop-row">

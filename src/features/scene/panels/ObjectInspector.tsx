@@ -1,11 +1,13 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignJustify,
   AlignLeft,
   AlignRight,
+  Copy,
   Eye,
   EyeOff,
+  Film,
   FlipHorizontal2,
   FlipVertical2,
   Italic,
@@ -14,16 +16,21 @@ import {
   MoveHorizontal,
   MoveRight,
   MoveVertical,
+  Play,
   Plus,
   RotateCcw,
+  Square,
   Underline,
+  Upload,
 } from 'lucide-react';
 import { createId } from '../../../domain/ids';
 import type {
   Action,
   ActionId,
+  AnimationId,
   CharacterAnimation,
   NewEffectKind,
+  PoseId,
   ProjectDocument,
   SceneId,
   SceneObject,
@@ -41,7 +48,7 @@ import {
   createDefaultEffect,
   getObjectEffects,
 } from '../../../engines/effectRegistry';
-import { evaluateSceneVisualState } from '../../../engines/actions';
+import { evaluatePoseSequenceFrame, evaluateSceneVisualState } from '../../../engines/actions';
 import { getObjectClip, getObjectLocalActions } from '../../../engines/timeline';
 import { PropertySection } from '../../../components/ui/PropertySection';
 import { NumericScrubInput } from '../../../components/ui/NumericScrubInput';
@@ -50,7 +57,6 @@ import { RatioLockButton } from '../../../components/ui/RatioLockButton';
 import { PropertyPopover } from '../../../components/ui/PropertyPopover';
 import { ColorPicker } from '../../../components/ui/ColorPicker';
 import { SegmentedControl } from '../../../components/ui/SegmentedControl';
-import { ArtworkThumbnail } from '../../../components/render/ArtworkRenderer';
 import { actionPresets } from './ActionShelf';
 import { AnimationPickerPopover } from './AnimationPickerPopover';
 import { StyleEditorPopover } from './StyleEditorPopover';
@@ -63,11 +69,17 @@ import {
 } from './effectKeyframeAdapter';
 import {
   commitPropertyValue,
+  commitTransformProperties,
   getPropertyKeyframeContext,
   togglePropertyKeyframe,
 } from './propertyKeyframeAdapter';
 import { PoseSequenceEditor } from './PoseSequenceEditor';
 import { resolveObjectCapabilities } from './objectCapabilities';
+import { MediaRepository } from '../../../components/render/useMediaSource';
+import { PoseThumbnail } from '../../../components/render/PoseThumbnail';
+import { getAssetPoses, isPoseCapableAsset, uploadPoseFilesToAsset } from './poseUpload';
+import { preloadAnimationPoses } from '../../../components/render/poseArtworkResolver';
+import type { BlobRepository } from '../../../ports/storage';
 import {
   commitOpacityValue,
   commitPoseSelection,
@@ -142,9 +154,15 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
   const openObjectTimeline = useEditorStore((s) => s.openObjectTimeline);
   const setTransientTransform = useEditorStore((s) => s.setTransientTransform);
   const clearTransientTransforms = useEditorStore((s) => s.clearTransientTransforms);
+  const transientTransforms = useEditorStore((s) => s.transientTransforms);
+  const setHoverPreview = useEditorStore((s) => s.setHoverPreview);
+  const manualPoseInspection = useEditorStore((s) => s.manualPoseInspection);
+  const setManualPoseInspection = useEditorStore((s) => s.setManualPoseInspection);
 
-  const [scaleLinked, setScaleLinked] = useState(true);
-  const [dimLinked, setDimLinked] = useState(false);
+  const scaleLinked = useEditorStore((s) => s.scaleLinked);
+  const setScaleLinked = useEditorStore((s) => s.setScaleLinked);
+  const dimLinked = useEditorStore((s) => s.dimLinked);
+  const setDimLinked = useEditorStore((s) => s.setDimLinked);
 
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const layoutMenuAnchorRef = useRef<HTMLButtonElement>(null);
@@ -168,9 +186,52 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
 
   const [creatingAnim, setCreatingAnim] = useState(false);
   const [editingAnimation, setEditingAnimation] = useState<CharacterAnimation['id'] | null>(null);
+  const [previewingAnimId, setPreviewingAnimId] = useState<AnimationId | null>(null);
+  const createAnimAnchorRef = useRef<HTMLButtonElement>(null);
+  const poseUploadInputRef = useRef<HTMLInputElement>(null);
+  const [poseStatus, setPoseStatus] = useState<string | null>(null);
+  const [poseMenuId, setPoseMenuId] = useState<PoseId | null>(null);
+  const [poseMenuAnchorEl, setPoseMenuAnchorEl] = useState<HTMLElement | null>(null);
+  const [renamingPoseId, setRenamingPoseId] = useState<PoseId | null>(null);
+  const [poseRenameDraft, setPoseRenameDraft] = useState('');
+  const [aligningPoseId, setAligningPoseId] = useState<PoseId | null>(null);
+  const [deletingPoseId, setDeletingPoseId] = useState<PoseId | null>(null);
+  const [replacementPoseId, setReplacementPoseId] = useState<string>('');
+  const mediaRepo = useContext(MediaRepository);
 
   const primary = objects[0];
   const caps = useMemo(() => resolveObjectCapabilities(objects, doc), [objects, doc]);
+
+  useEffect(() => {
+    if (!previewingAnimId || !primary || caps.isMulti) return;
+    const anim = doc.animations[previewingAnimId];
+    if (!anim || anim.sequence.length < 2) {
+      setPreviewingAnimId(null);
+      return;
+    }
+    const repo = mediaRepo && 'get' in mediaRepo ? mediaRepo : null;
+    preloadAnimationPoses(doc, anim, repo);
+    const baseEval = evaluateSceneVisualState(doc, sceneId, playheadMs)[primary.id];
+    if (!baseEval) return;
+
+    const start = performance.now();
+    let raf = 0;
+    const tick = (now: number) => {
+      const poseId = evaluatePoseSequenceFrame(anim, now - start);
+      if (poseId) {
+        setHoverPreview({
+          objectId: primary.id,
+          evaluated: { ...baseEval, appearanceBlend: undefined, poseId },
+        });
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(raf);
+      setHoverPreview(null);
+    };
+  }, [previewingAnimId, primary, caps.isMulti, doc, sceneId, playheadMs, mediaRepo, setHoverPreview]);
 
   if (!primary) return null;
 
@@ -202,30 +263,33 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
   const evaluatedSingle = !caps.isMulti
     ? evaluateSceneVisualState(doc, sceneId, playheadMs)[primary.id]
     : undefined;
+  const liveTransform = !caps.isMulti
+    ? (transientTransforms[primary.id] ?? evaluatedSingle?.transform ?? primary.transform)
+    : undefined;
 
   // --- Transform values ---
-  const xPct = !caps.isMulti && evaluatedSingle
-    ? roundTo((evaluatedSingle.transform.position.x / canvasW) * 100)
+  const xPct = liveTransform
+    ? roundTo((liveTransform.position.x / canvasW) * 100)
     : commonNumber(objects, (o) => roundTo((o.transform.position.x / canvasW) * 100));
-  const yPct = !caps.isMulti && evaluatedSingle
-    ? roundTo((evaluatedSingle.transform.position.y / canvasH) * 100)
+  const yPct = liveTransform
+    ? roundTo((liveTransform.position.y / canvasH) * 100)
     : commonNumber(objects, (o) => roundTo((o.transform.position.y / canvasH) * 100));
-  const scaleXPct = !caps.isMulti && evaluatedSingle
-    ? roundTo((evaluatedSingle.transform.scale?.x ?? 1) * 100)
+  const scaleXPct = liveTransform
+    ? roundTo((liveTransform.scale?.x ?? 1) * 100)
     : commonNumber(objects, (o) => roundTo((o.transform.scale?.x ?? 1) * 100));
-  const scaleYPct = !caps.isMulti && evaluatedSingle
-    ? roundTo((evaluatedSingle.transform.scale?.y ?? 1) * 100)
+  const scaleYPct = liveTransform
+    ? roundTo((liveTransform.scale?.y ?? 1) * 100)
     : commonNumber(objects, (o) => roundTo((o.transform.scale?.y ?? 1) * 100));
-  const rotationDeg = !caps.isMulti && evaluatedSingle
-    ? roundTo(evaluatedSingle.transform.rotationDeg)
+  const rotationDeg = liveTransform
+    ? roundTo(liveTransform.rotationDeg)
     : commonNumber(objects, (o) => roundTo(o.transform.rotationDeg));
 
   // --- Layout values ---
-  const widthPx = !caps.isMulti && evaluatedSingle
-    ? roundTo(evaluatedSingle.transform.size.width)
+  const widthPx = liveTransform
+    ? roundTo(liveTransform.size.width)
     : commonNumber(objects, (o) => roundTo(o.transform.size.width));
-  const heightPx = !caps.isMulti && evaluatedSingle
-    ? roundTo(evaluatedSingle.transform.size.height)
+  const heightPx = liveTransform
+    ? roundTo(liveTransform.size.height)
     : commonNumber(objects, (o) => roundTo(o.transform.size.height));
 
   // --- Appearance values ---
@@ -284,19 +348,20 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
           )
       )
     : [];
-  const poseCtx =
-    !caps.isMulti && primary.kind === 'character'
-      ? getPoseKeyframeContext(doc, sceneId, primary, playheadMs)
-      : undefined;
-  const charAsset = !caps.isMulti && primary.kind === 'character' ? doc.assets[primary.assetId] : undefined;
-  const charPoses =
-    charAsset?.kind === 'character'
-      ? charAsset.poseIds.map((pid) => doc.poses[pid]).filter((p): p is NonNullable<typeof p> => Boolean(p))
-      : [];
-  const charAnims =
-    charAsset?.kind === 'character'
-      ? charAsset.animationIds.map((aid) => doc.animations[aid]).filter((a): a is NonNullable<typeof a> => Boolean(a))
-      : [];
+  const isPoseCapableObj =
+    !caps.isMulti &&
+    (primary.kind === 'character' || primary.kind === 'artwork' || primary.kind === 'image');
+  const poseCtx = isPoseCapableObj
+    ? getPoseKeyframeContext(doc, sceneId, primary, playheadMs)
+    : undefined;
+  const rawAsset = isPoseCapableObj ? doc.assets[primary.assetId] : undefined;
+  const poseOwnerAsset = isPoseCapableAsset(rawAsset) ? rawAsset : undefined;
+  const charPoses = getAssetPoses(doc, poseOwnerAsset);
+  const charAnims = poseOwnerAsset
+    ? (poseOwnerAsset.animationIds ?? [])
+        .map((aid) => doc.animations[aid])
+        .filter((a): a is NonNullable<typeof a> => Boolean(a))
+    : [];
 
   // --- Typography (single or shared text/dataDisplay) ---
   const textObj =
@@ -355,24 +420,32 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
     };
 
     if (previewOnly) {
-      previewTransforms((o) => ({ ...o.transform, scale: computeScale(o) }));
+      previewTransforms((o) => {
+        const base = !caps.isMulti && o.id === primary.id && evaluatedSingle ? evaluatedSingle.transform : o.transform;
+        return { ...base, scale: computeScale(o, base.scale) };
+      });
       return;
     }
 
+    clearTransientTransforms();
     if (!caps.isMulti) {
-      const preScale = evaluatedSingle?.transform.scale ?? primary.transform.scale ?? { x: 1, y: 1 };
-      const nextScale = computeScale(primary, preScale);
-      commitPropertyValue(
+      const preT = evaluatedSingle?.transform ?? primary.transform;
+      const nextScale = computeScale(primary, preT.scale);
+      commitTransformProperties(
         doc,
         sceneId,
-        primary,
-        'scale',
-        JSON.stringify(nextScale),
-        JSON.stringify(preScale),
+        [
+          {
+            obj: primary,
+            preTransform: preT,
+            nextTransform: { ...preT, scale: nextScale },
+            changedProps: { scale: true },
+          },
+        ],
         playheadMs,
         autoKeyframe,
-        () => commitTransforms((o) => ({ ...o.transform, scale: nextScale }), 'Scale objects'),
-        dispatch
+        dispatch,
+        'Scale objects'
       );
       return;
     }
@@ -382,47 +455,51 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
 
   const updateDimensionAxis = (axis: 'width' | 'height', px: number, previewOnly: boolean) => {
     const clamped = Math.max(16, px);
-    const updater = (o: SceneObject) => {
-      const { width, height } = o.transform.size;
+    const computeSize = (o: SceneObject, baseSize?: { width: number; height: number }) => {
+      const { width, height } = baseSize ?? o.transform.size;
       if (dimLinked) {
         const ratio = axis === 'width' ? (width > 0 ? height / width : 1) : height > 0 ? width / height : 1;
         return {
-          ...o.transform,
-          size: {
-            width: axis === 'width' ? clamped : Math.max(16, Math.round(clamped * ratio)),
-            height: axis === 'height' ? clamped : Math.max(16, Math.round(clamped * ratio)),
-          },
+          width: axis === 'width' ? clamped : Math.max(16, Math.round(clamped * ratio)),
+          height: axis === 'height' ? clamped : Math.max(16, Math.round(clamped * ratio)),
         };
       }
       return {
-        ...o.transform,
-        size: {
-          width: axis === 'width' ? clamped : width,
-          height: axis === 'height' ? clamped : height,
-        },
+        width: axis === 'width' ? clamped : width,
+        height: axis === 'height' ? clamped : height,
       };
     };
+    const updater = (o: SceneObject) => ({
+      ...o.transform,
+      size: computeSize(o),
+    });
     if (previewOnly) {
-      previewTransforms(updater);
+      previewTransforms((o) => {
+        const base = !caps.isMulti && o.id === primary.id && evaluatedSingle ? evaluatedSingle.transform : o.transform;
+        return { ...base, size: computeSize(o, base.size) };
+      });
       return;
     }
 
-    if (!caps.isMulti && !dimLinked) {
-      const preVal =
-        axis === 'width'
-          ? (evaluatedSingle?.transform.size.width ?? primary.transform.size.width)
-          : (evaluatedSingle?.transform.size.height ?? primary.transform.size.height);
-      commitPropertyValue(
+    clearTransientTransforms();
+    if (!caps.isMulti) {
+      const preT = evaluatedSingle?.transform ?? primary.transform;
+      const nextSize = computeSize(primary, preT.size);
+      commitTransformProperties(
         doc,
         sceneId,
-        primary,
-        axis,
-        clamped,
-        preVal,
+        [
+          {
+            obj: primary,
+            preTransform: preT,
+            nextTransform: { ...preT, size: nextSize },
+            changedProps: dimLinked ? { width: true, height: true } : { [axis]: true },
+          },
+        ],
         playheadMs,
         autoKeyframe,
-        () => commitTransforms(updater, 'Resize objects'),
-        dispatch
+        dispatch,
+        'Resize objects'
       );
       return;
     }
@@ -484,34 +561,35 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                 unit="%"
                 step={0.5}
                 onPreview={(pct) =>
-                  previewTransforms((o) => ({
-                    ...o.transform,
-                    position: { ...o.transform.position, x: Math.round((pct / 100) * canvasW) },
-                  }))
+                  previewTransforms((o) => {
+                    const base = !caps.isMulti && o.id === primary.id && evaluatedSingle ? evaluatedSingle.transform : o.transform;
+                    return {
+                      ...base,
+                      position: { ...base.position, x: Math.round((pct / 100) * canvasW) },
+                    };
+                  })
                 }
                 onChange={(pct) => {
                   const nextX = Math.round((pct / 100) * canvasW);
+                  clearTransientTransforms();
                   if (!caps.isMulti) {
-                    const prePos = evaluatedSingle?.transform.position ?? primary.transform.position;
-                    const nextPos = { x: nextX, y: prePos.y };
-                    commitPropertyValue(
+                    const preT = evaluatedSingle?.transform ?? primary.transform;
+                    const nextPos = { x: nextX, y: preT.position.y };
+                    commitTransformProperties(
                       doc,
                       sceneId,
-                      primary,
-                      'position',
-                      JSON.stringify(nextPos),
-                      JSON.stringify(prePos),
+                      [
+                        {
+                          obj: primary,
+                          preTransform: preT,
+                          nextTransform: { ...preT, position: nextPos },
+                          changedProps: { position: true },
+                        },
+                      ],
                       playheadMs,
                       autoKeyframe,
-                      () =>
-                        commitTransforms(
-                          (o) => ({
-                            ...o.transform,
-                            position: { ...o.transform.position, x: nextX },
-                          }),
-                          'Move X'
-                        ),
-                      dispatch
+                      dispatch,
+                      'Move X'
                     );
                   } else {
                     commitTransforms(
@@ -531,34 +609,35 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                 unit="%"
                 step={0.5}
                 onPreview={(pct) =>
-                  previewTransforms((o) => ({
-                    ...o.transform,
-                    position: { ...o.transform.position, y: Math.round((pct / 100) * canvasH) },
-                  }))
+                  previewTransforms((o) => {
+                    const base = !caps.isMulti && o.id === primary.id && evaluatedSingle ? evaluatedSingle.transform : o.transform;
+                    return {
+                      ...base,
+                      position: { ...base.position, y: Math.round((pct / 100) * canvasH) },
+                    };
+                  })
                 }
                 onChange={(pct) => {
                   const nextY = Math.round((pct / 100) * canvasH);
+                  clearTransientTransforms();
                   if (!caps.isMulti) {
-                    const prePos = evaluatedSingle?.transform.position ?? primary.transform.position;
-                    const nextPos = { x: prePos.x, y: nextY };
-                    commitPropertyValue(
+                    const preT = evaluatedSingle?.transform ?? primary.transform;
+                    const nextPos = { x: preT.position.x, y: nextY };
+                    commitTransformProperties(
                       doc,
                       sceneId,
-                      primary,
-                      'position',
-                      JSON.stringify(nextPos),
-                      JSON.stringify(prePos),
+                      [
+                        {
+                          obj: primary,
+                          preTransform: preT,
+                          nextTransform: { ...preT, position: nextPos },
+                          changedProps: { position: true },
+                        },
+                      ],
                       playheadMs,
                       autoKeyframe,
-                      () =>
-                        commitTransforms(
-                          (o) => ({
-                            ...o.transform,
-                            position: { ...o.transform.position, y: nextY },
-                          }),
-                          'Move Y'
-                        ),
-                      dispatch
+                      dispatch,
+                      'Move Y'
                     );
                   } else {
                     commitTransforms(
@@ -641,7 +720,7 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
               <RatioLockButton
                 locked={scaleLinked}
                 label="Link scale proportions"
-                onToggle={() => setScaleLinked((v) => !v)}
+                onToggle={() => setScaleLinked(!scaleLinked)}
               />
             </div>
           </div>
@@ -655,24 +734,30 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
                 value={rotationDeg}
                 unit="°"
                 onPreview={(deg) =>
-                  previewTransforms((o) => ({ ...o.transform, rotationDeg: deg }))
+                  previewTransforms((o) => {
+                    const base = !caps.isMulti && o.id === primary.id && evaluatedSingle ? evaluatedSingle.transform : o.transform;
+                    return { ...base, rotationDeg: deg };
+                  })
                 }
                 onChange={(deg) => {
+                  clearTransientTransforms();
                   if (!caps.isMulti) {
-                    const preRot =
-                      evaluatedSingle?.transform.rotationDeg ?? primary.transform.rotationDeg;
-                    commitPropertyValue(
+                    const preT = evaluatedSingle?.transform ?? primary.transform;
+                    commitTransformProperties(
                       doc,
                       sceneId,
-                      primary,
-                      'rotation',
-                      deg,
-                      preRot,
+                      [
+                        {
+                          obj: primary,
+                          preTransform: preT,
+                          nextTransform: { ...preT, rotationDeg: deg },
+                          changedProps: { rotation: true },
+                        },
+                      ],
                       playheadMs,
                       autoKeyframe,
-                      () =>
-                        commitTransforms((o) => ({ ...o.transform, rotationDeg: deg }), 'Rotate'),
-                      dispatch
+                      dispatch,
+                      'Rotate'
                     );
                   } else {
                     commitTransforms((o) => ({ ...o.transform, rotationDeg: deg }), 'Rotate');
@@ -820,7 +905,7 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
               <RatioLockButton
                 locked={dimLinked}
                 label="Lock aspect ratio"
-                onToggle={() => setDimLinked((v) => !v)}
+                onToggle={() => setDimLinked(!dimLinked)}
               />
             </div>
           </div>
@@ -1735,20 +1820,39 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
           title="Animations"
           badge={localActions.length || undefined}
           headerActions={
-            <button
-              ref={animAnchorRef}
-              type="button"
-              className="cs-prop-section__add"
-              title="Add animation"
-              aria-label="Add animation"
-              aria-expanded={animMenuOpen}
-              onClick={(e) => {
-                e.stopPropagation();
-                setAnimMenuOpen((v) => !v);
-              }}
-            >
-              <Plus size={14} />
-            </button>
+            <div className="property-field__header-actions">
+              {poseOwnerAsset && (
+                <button
+                  ref={createAnimAnchorRef}
+                  type="button"
+                  className="cs-prop-section__add"
+                  title="Create character animation"
+                  aria-label="Create character animation"
+                  aria-expanded={creatingAnim}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingAnimation(null);
+                    setCreatingAnim((v) => !v);
+                  }}
+                >
+                  <Film size={13} />
+                </button>
+              )}
+              <button
+                ref={animAnchorRef}
+                type="button"
+                className="cs-prop-section__add"
+                title="Add animation"
+                aria-label="Add animation"
+                aria-expanded={animMenuOpen}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAnimMenuOpen((v) => !v);
+                }}
+              >
+                <Plus size={14} />
+              </button>
+            </div>
           }
         >
           {animError && <div className="property-field__empty">{animError}</div>}
@@ -1829,11 +1933,92 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
             })
           )}
 
-          {creatingAnim && charAsset?.kind === 'character' && (
+          {poseOwnerAsset && charAnims.length > 0 && (
+            <div className="property-field__available-anims" role="group" aria-label="Available animations">
+              <div className="property-field__sublabel">Available animations</div>
+              {charAnims.map((anim) => {
+                const isPreviewing = previewingAnimId === anim.id;
+                return (
+                <div key={anim.id} className="property-field__action-row">
+                  <button
+                    type="button"
+                    className="property-field__action-main"
+                    title={`Edit ${anim.name}`}
+                    onClick={() => {
+                      setPreviewingAnimId(null);
+                      setEditingAnimation(anim.id);
+                      setCreatingAnim(true);
+                    }}
+                  >
+                    <Film size={13} />
+                    <span>{anim.name}</span>
+                    <small>{anim.sequence.length}f</small>
+                  </button>
+                  <button
+                    type="button"
+                    className={`property-field__icon-btn ${isPreviewing ? 'property-field__icon-btn--active' : ''}`}
+                    title={isPreviewing ? `Stop ${anim.name} preview` : `Preview ${anim.name} on canvas`}
+                    aria-label={isPreviewing ? `Stop ${anim.name}` : `Preview ${anim.name}`}
+                    onClick={() =>
+                      setPreviewingAnimId((cur) => (cur === anim.id ? null : anim.id))
+                    }
+                  >
+                    {isPreviewing ? <Square size={11} /> : <Play size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="property-field__icon-btn"
+                    title={`Apply ${anim.name} to timeline`}
+                    aria-label={`Apply ${anim.name}`}
+                    onClick={() => {
+                      setPreviewingAnimId(null);
+                      assignAnimation(primary, anim);
+                    }}
+                  >
+                    <Plus size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="property-field__icon-btn"
+                    title={`Duplicate ${anim.name}`}
+                    aria-label={`Duplicate ${anim.name}`}
+                    onClick={() =>
+                      dispatch({ type: 'duplicateAnimation', animationId: anim.id }, `Duplicate ${anim.name}`)
+                    }
+                  >
+                    <Copy size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="property-field__icon-btn"
+                    title={`Delete ${anim.name}`}
+                    aria-label={`Delete ${anim.name}`}
+                    onClick={() => {
+                      if (isPreviewing) setPreviewingAnimId(null);
+                      const res = dispatch({ type: 'deleteAnimation', animationId: anim.id }, `Delete ${anim.name}`);
+                      if (!res.ok) {
+                        setAnimError(
+                          `${anim.name} is applied on the timeline. Remove its timeline instances first.`
+                        );
+                      } else {
+                        setAnimError(null);
+                      }
+                    }}
+                  >
+                    <Minus size={12} />
+                  </button>
+                </div>
+                );
+              })}
+            </div>
+          )}
+
+          {creatingAnim && poseOwnerAsset && (
             <PoseSequenceEditor
               key={primary.id + (editingAnimation ?? 'new')}
-              asset={charAsset}
-              poses={charPoses}
+              open={creatingAnim}
+              anchorEl={createAnimAnchorRef.current ?? animAnchorRef.current}
+              asset={poseOwnerAsset}
               project={doc}
               animation={editingAnimation ? doc.animations[editingAnimation] : undefined}
               close={() => {
@@ -1918,48 +2103,379 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
       )}
 
       {/* 10. Pose */}
-      {caps.pose && primary.kind === 'character' && charAsset?.kind === 'character' && (
+      {caps.pose && isPoseCapableObj && poseOwnerAsset && (
         <PropertySection
           title="Pose"
           headerActions={
-            <KeyframeButton
-              state={poseCtx?.state ?? 'unavailable'}
-              label="Pose"
-              tooltip={poseCtx?.tooltip}
-              onClick={() => togglePoseKeyframe(doc, sceneId, primary, playheadMs, dispatch)}
-            />
+            <div className="property-field__header-actions">
+              <input
+                ref={poseUploadInputRef}
+                type="file"
+                multiple
+                accept=".svg,image/*"
+                className="cs-sr-only"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  e.target.value = '';
+                  if (files.length === 0) return;
+                  const repo: BlobRepository =
+                    mediaRepo && 'put' in mediaRepo
+                      ? mediaRepo
+                      : {
+                          put: async () => {
+                            throw new Error('Blob storage unavailable');
+                          },
+                          get: async () => null,
+                          has: async () => false,
+                          remove: async () => {},
+                        };
+                  void uploadPoseFilesToAsset(files, poseOwnerAsset.id, repo, dispatch).then(
+                    (res) => {
+                      if (res.errors.length > 0) setPoseStatus(res.errors.join(' · '));
+                      else setPoseStatus(null);
+                    }
+                  );
+                }}
+              />
+              <button
+                type="button"
+                className="cs-prop-section__add"
+                title="Upload poses"
+                aria-label="Upload poses"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  poseUploadInputRef.current?.click();
+                }}
+              >
+                <Upload size={13} />
+              </button>
+              <KeyframeButton
+                state={poseCtx?.state ?? 'unavailable'}
+                label="Pose"
+                tooltip={poseCtx?.tooltip}
+                onClick={() => togglePoseKeyframe(doc, sceneId, primary, playheadMs, dispatch)}
+              />
+            </div>
           }
         >
+          {poseStatus && <div className="property-field__empty">{poseStatus}</div>}
           <div className="property-field__pose-grid" role="group" aria-label="Character poses">
             {charPoses.map((pose) => {
-              const isSelectedPose =
-                (poseCtx?.evaluatedPoseId ?? primary.poseOverrideId ?? charAsset.defaultPoseId) ===
-                pose.id;
+              const inspectionPoseId =
+                manualPoseInspection?.objectId === primary.id
+                  ? manualPoseInspection.poseId
+                  : undefined;
+              const activePoseId =
+                inspectionPoseId ??
+                poseCtx?.evaluatedPoseId ??
+                ('poseOverrideId' in primary ? primary.poseOverrideId : undefined) ??
+                poseOwnerAsset.defaultPoseId ??
+                charPoses[0]?.id;
+              const isSelectedPose = activePoseId === pose.id;
+              const isStoredPose = Boolean(doc.poses[pose.id]);
+
               return (
-                <button
-                  key={pose.id}
-                  type="button"
-                  className="property-field__pose-card"
-                  aria-pressed={isSelectedPose}
-                  title={pose.name}
-                  onClick={() =>
-                    commitPoseSelection(
-                      doc,
-                      sceneId,
-                      primary,
-                      playheadMs,
-                      pose.id,
-                      dispatch,
-                      autoKeyframe
-                    )
-                  }
-                >
-                  <ArtworkThumbnail artwork={doc.artworks[pose.artworkId]} />
-                  <span>{pose.name}</span>
-                </button>
+                <div key={pose.id} className="property-field__pose-wrap">
+                  <button
+                    type="button"
+                    className="property-field__pose-card"
+                    aria-pressed={isSelectedPose}
+                    title={pose.name}
+                    onClick={() => {
+                      if (!isStoredPose) return;
+                      setPreviewingAnimId(null);
+                      const hasActiveSequenceAtPlayhead = localActions.some(
+                        (a) =>
+                          a.enabled &&
+                          a.category === 'character' &&
+                          a.schedule.timing.kind === 'range' &&
+                          playheadMs >= a.schedule.timing.range.startMs &&
+                          playheadMs < a.schedule.timing.range.endMs
+                      );
+                      if (!autoKeyframe && poseCtx?.state !== 'active' && hasActiveSequenceAtPlayhead) {
+                        setManualPoseInspection({ objectId: primary.id, poseId: pose.id });
+                        return;
+                      }
+                      setManualPoseInspection(null);
+                      commitPoseSelection(
+                        doc,
+                        sceneId,
+                        primary,
+                        playheadMs,
+                        pose.id,
+                        dispatch,
+                        autoKeyframe
+                      );
+                    }}
+                  >
+                    <PoseThumbnail pose={pose} doc={doc} />
+                    {renamingPoseId === pose.id ? (
+                      <input
+                        type="text"
+                        className="cs-panel-content__search-input cs-asset-card__rename"
+                        aria-label={`Rename pose ${pose.name}`}
+                        value={poseRenameDraft}
+                        autoFocus
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setPoseRenameDraft(e.target.value)}
+                        onBlur={() => {
+                          const trimmed = poseRenameDraft.trim();
+                          if (trimmed && trimmed !== pose.name) {
+                            dispatch({ type: 'updatePose', poseId: pose.id, patch: { name: trimmed } });
+                          }
+                          setRenamingPoseId(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur();
+                          if (e.key === 'Escape') setRenamingPoseId(null);
+                        }}
+                      />
+                    ) : (
+                      <span>{pose.name}</span>
+                    )}
+                  </button>
+                  {isStoredPose && (
+                    <button
+                      type="button"
+                      className="cs-tool-btn property-field__pose-menu-btn"
+                      title={`Options for ${pose.name}`}
+                      aria-label={`Pose options for ${pose.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPoseMenuAnchorEl(e.currentTarget);
+                        setPoseMenuId((cur) => (cur === pose.id ? null : pose.id));
+                      }}
+                    >
+                      <MoreHorizontal size={12} />
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>
+
+          {poseMenuId && doc.poses[poseMenuId] && (
+            <PropertyPopover
+              open={true}
+              anchorEl={poseMenuAnchorEl}
+              title={doc.poses[poseMenuId]!.name}
+              width={180}
+              onClose={() => setPoseMenuId(null)}
+            >
+              {(() => {
+                const targetPose = doc.poses[poseMenuId]!;
+                const idx = charPoses.findIndex((p) => p.id === targetPose.id);
+                const isDefault = poseOwnerAsset.defaultPoseId === targetPose.id;
+                return (
+                  <div className="cs-asset-menu">
+                    <button
+                      type="button"
+                      className="cs-asset-menu__item"
+                      onClick={() => {
+                        setRenamingPoseId(targetPose.id);
+                        setPoseRenameDraft(targetPose.name);
+                        setPoseMenuId(null);
+                      }}
+                    >
+                      Rename
+                    </button>
+                    <button
+                      type="button"
+                      className="cs-asset-menu__item"
+                      onClick={() => {
+                        setAligningPoseId(targetPose.id);
+                        setPoseMenuId(null);
+                      }}
+                    >
+                      Align pose…
+                    </button>
+                    {idx > 0 && (
+                      <button
+                        type="button"
+                        className="cs-asset-menu__item"
+                        onClick={() => {
+                          const ids = charPoses.map((p) => p.id);
+                          [ids[idx - 1], ids[idx]] = [ids[idx]!, ids[idx - 1]!];
+                          dispatch({ type: 'reorderPoses', assetId: poseOwnerAsset.id, poseIds: ids });
+                          setPoseMenuId(null);
+                        }}
+                      >
+                        Move earlier
+                      </button>
+                    )}
+                    {idx >= 0 && idx < charPoses.length - 1 && (
+                      <button
+                        type="button"
+                        className="cs-asset-menu__item"
+                        onClick={() => {
+                          const ids = charPoses.map((p) => p.id);
+                          [ids[idx], ids[idx + 1]] = [ids[idx + 1]!, ids[idx]!];
+                          dispatch({ type: 'reorderPoses', assetId: poseOwnerAsset.id, poseIds: ids });
+                          setPoseMenuId(null);
+                        }}
+                      >
+                        Move later
+                      </button>
+                    )}
+                    {!isDefault && (
+                      <button
+                        type="button"
+                        className="cs-asset-menu__item cs-asset-menu__item--danger"
+                        onClick={() => {
+                          const res = dispatch({
+                            type: 'deletePose',
+                            assetId: poseOwnerAsset.id,
+                            poseId: targetPose.id,
+                          });
+                          if (!res.ok) {
+                            setDeletingPoseId(targetPose.id);
+                            setReplacementPoseId(
+                              poseOwnerAsset.defaultPoseId ??
+                                charPoses.find((p) => p.id !== targetPose.id)?.id ??
+                                ''
+                            );
+                          }
+                          setPoseMenuId(null);
+                        }}
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+            </PropertyPopover>
+          )}
+
+          {aligningPoseId && doc.poses[aligningPoseId] && (
+            <PropertyPopover
+              open={true}
+              anchorEl={poseMenuAnchorEl}
+              title={`Align ${doc.poses[aligningPoseId]!.name}`}
+              width={240}
+              onClose={() => setAligningPoseId(null)}
+            >
+              {(() => {
+                const p = doc.poses[aligningPoseId]!;
+                const defaultPose = poseOwnerAsset.defaultPoseId
+                  ? doc.poses[poseOwnerAsset.defaultPoseId]
+                  : undefined;
+                const off = p.offset ?? { x: 0, y: 0 };
+                const sc = p.scale ?? 1;
+                return (
+                  <div className="cs-pose-align">
+                    <div className="cs-pose-align__preview">
+                      {defaultPose && defaultPose.id !== p.id && (
+                        <div className="cs-pose-align__ghost" aria-hidden="true">
+                          <PoseThumbnail pose={defaultPose} doc={doc} />
+                        </div>
+                      )}
+                      <div className="cs-pose-align__current">
+                        <PoseThumbnail pose={p} doc={doc} />
+                      </div>
+                      <div className="cs-pose-align__baseline" />
+                    </div>
+                    <label className="cs-role-field">
+                      <span>Offset X ({off.x}px)</span>
+                      <input
+                        type="range"
+                        min={-80}
+                        max={80}
+                        value={off.x}
+                        onChange={(e) =>
+                          dispatch({
+                            type: 'updatePose',
+                            poseId: p.id,
+                            patch: { offset: { x: Number(e.target.value), y: off.y } },
+                          })
+                        }
+                      />
+                    </label>
+                    <label className="cs-role-field">
+                      <span>Offset Y ({off.y}px)</span>
+                      <input
+                        type="range"
+                        min={-80}
+                        max={80}
+                        value={off.y}
+                        onChange={(e) =>
+                          dispatch({
+                            type: 'updatePose',
+                            poseId: p.id,
+                            patch: { offset: { x: off.x, y: Number(e.target.value) } },
+                          })
+                        }
+                      />
+                    </label>
+                    <label className="cs-role-field">
+                      <span>Scale ({Math.round(sc * 100)}%)</span>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={1.5}
+                        step={0.05}
+                        value={sc}
+                        onChange={(e) =>
+                          dispatch({
+                            type: 'updatePose',
+                            poseId: p.id,
+                            patch: { scale: Number(e.target.value) },
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+                );
+              })()}
+            </PropertyPopover>
+          )}
+
+          {deletingPoseId && doc.poses[deletingPoseId] && (
+            <div className="cs-pose-delete-guard">
+              <div className="property-field__empty">
+                "{doc.poses[deletingPoseId]!.name}" is used in animations or keyframes. Replace with:
+              </div>
+              <div className="cs-role-row">
+                <select
+                  aria-label="Replacement pose"
+                  className="cs-canvas-toolbar__select"
+                  value={replacementPoseId}
+                  onChange={(e) => setReplacementPoseId(e.target.value)}
+                >
+                  {charPoses
+                    .filter((p) => p.id !== deletingPoseId)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                </select>
+                <button
+                  type="button"
+                  className="cs-tool-btn"
+                  onClick={() => setDeletingPoseId(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="cs-btn-primary"
+                  disabled={!replacementPoseId}
+                  onClick={() => {
+                    dispatch({
+                      type: 'deletePose',
+                      assetId: poseOwnerAsset.id,
+                      poseId: deletingPoseId as typeof poseOwnerAsset.defaultPoseId & string,
+                      replacementPoseId: replacementPoseId as typeof poseOwnerAsset.defaultPoseId & string,
+                    });
+                    setDeletingPoseId(null);
+                  }}
+                >
+                  Replace & Delete
+                </button>
+              </div>
+            </div>
+          )}
         </PropertySection>
       )}
     </div>

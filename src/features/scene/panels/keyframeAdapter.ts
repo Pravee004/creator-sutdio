@@ -53,7 +53,7 @@ export function getOpacityKeyframeContext(
 ): OpacityKeyframeContext {
   const clip = getObjectClip(doc, obj.id);
   const clipStart = clip?.range.startMs ?? 0;
-  const clipEnd = clip?.range.endMs ?? Number.POSITIVE_INFINITY;
+  const clipEnd = clip?.kind === 'visual' && clip.indefinite ? Number.POSITIVE_INFINITY : (clip?.range.endMs ?? Number.POSITIVE_INFINITY);
   const inClipBounds = playheadMs >= clipStart && playheadMs <= clipEnd;
 
   const evaluated = evaluateSceneVisualState(doc, sceneId, playheadMs)[obj.id];
@@ -344,16 +344,19 @@ function findPoseAction(
 
 function resolveSafePoseId(
   doc: ProjectDocument,
-  obj: Extract<SceneObject, { kind: 'character' }>,
+  obj: SceneObject,
   candidate?: PoseId
 ): PoseId | undefined {
-  const charAsset = doc.assets[obj.assetId];
+  if (obj.kind !== 'character' && obj.kind !== 'artwork' && obj.kind !== 'image') return undefined;
+  const ownerAsset = doc.assets[obj.assetId];
+  const defaultPoseId =
+    ownerAsset && (ownerAsset.kind === 'character' || ownerAsset.kind === 'artwork' || ownerAsset.kind === 'image')
+      ? ownerAsset.defaultPoseId
+      : undefined;
   const fallback =
     obj.poseOverrideId && doc.poses[obj.poseOverrideId]
       ? obj.poseOverrideId
-      : charAsset?.kind === 'character'
-        ? charAsset.defaultPoseId
-        : undefined;
+      : defaultPoseId;
   if (candidate && doc.poses[candidate]) return candidate;
   return fallback;
 }
@@ -367,10 +370,10 @@ export function getPoseKeyframeContext(
   obj: SceneObject,
   playheadMs: Ms
 ): PoseKeyframeContext {
-  if (obj.kind !== 'character') {
+  if (obj.kind !== 'character' && obj.kind !== 'artwork' && obj.kind !== 'image') {
     return {
       state: 'unavailable',
-      tooltip: 'Pose keyframes are only supported on characters',
+      tooltip: 'Pose keyframes are only supported on pose-capable objects',
       localTimeMs: 0,
       inClipBounds: false,
     };
@@ -378,7 +381,7 @@ export function getPoseKeyframeContext(
 
   const clip = getObjectClip(doc, obj.id);
   const clipStart = clip?.range.startMs ?? 0;
-  const clipEnd = clip?.range.endMs ?? Number.POSITIVE_INFINITY;
+  const clipEnd = clip?.kind === 'visual' && clip.indefinite ? Number.POSITIVE_INFINITY : (clip?.range.endMs ?? Number.POSITIVE_INFINITY);
   const inClipBounds = playheadMs >= clipStart && playheadMs <= clipEnd;
 
   const evaluated = evaluateSceneVisualState(doc, sceneId, playheadMs)[obj.id];
@@ -442,7 +445,7 @@ export function togglePoseKeyframe(
   playheadMs: Ms,
   dispatch: (cmd: EditorCommand, label?: string) => void
 ): void {
-  if (obj.kind !== 'character') return;
+  if (obj.kind !== 'character' && obj.kind !== 'artwork' && obj.kind !== 'image') return;
   const ctx = getPoseKeyframeContext(doc, sceneId, obj, playheadMs);
   if (!ctx.inClipBounds || !ctx.evaluatedPoseId) return;
 
@@ -564,7 +567,7 @@ export function commitPoseSelection(
   dispatch: (cmd: EditorCommand, label?: string) => void,
   autoKeyframe = false
 ): void {
-  if (obj.kind !== 'character') return;
+  if (obj.kind !== 'character' && obj.kind !== 'artwork' && obj.kind !== 'image') return;
   const ctx = getPoseKeyframeContext(doc, sceneId, obj, playheadMs);
 
   if (ctx.state === 'active' && ctx.action && ctx.channel) {

@@ -1,14 +1,16 @@
 import { ImageThumbnail } from '../../../components/render/ImageThumbnail';
 import React, { useEffect, useRef, useState } from 'react';
-import { Mic, Music, Plus, Square, Upload } from 'lucide-react';
+import { Mic, MoreHorizontal, Music, Play, Plus, Square, Upload } from 'lucide-react';
 import { createId, nowIso } from '../../../domain/ids';
 import type { Asset, AudioAsset, SceneObject } from '../../../domain/models';
 import type { BlobRepository } from '../../../ports/storage';
 import { useProjectStore } from '../../../application/projectStore';
 import { useEditorStore } from '../../../application/editorStore';
 import { ArtworkThumbnail } from '../../../components/render/ArtworkRenderer';
+import { PropertyPopover } from '../../../components/ui/PropertyPopover';
 import { parseSvgToArtworkDocument, sanitizeSvgMarkup } from '../../../adapters/svg/svgSanitizer';
-import { createMockBeepWavBlob, probeAudioSpeechCapabilities } from '../../../adapters/audio/webAudioAdapter';
+import { createMockBeepWavBlob, probeAudioSpeechCapabilities, sharedAudioEngine } from '../../../adapters/audio/webAudioAdapter';
+import { loadPublicAssetLibrary, type LoadedLibraryAsset } from './assetLibrary';
 import './Panels.scss';
 
 async function audioDuration(blob: Blob) {
@@ -32,17 +34,28 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ blobRepo }) => {
   const selectObjects = useEditorStore((s) => s.selectObjects);
 
   const [query, setQuery] = useState('');
-  const [category, setCategory] = useState<'all' | 'character' | 'object' | 'background' | 'audio'>('all');
+  const [category, setCategory] = useState<'all' | 'character' | 'object' | 'background' | 'audio' | 'library'>('all');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [libraryAssets, setLibraryAssets] = useState<LoadedLibraryAsset[]>([]);
   const [recording, setRecording] = useState(false);
+  const [menuAssetId, setMenuAssetId] = useState<Asset['id'] | null>(null);
+  const [menuAnchorEl, setMenuAnchorEl] = useState<HTMLElement | null>(null);
+  const [renamingAssetId, setRenamingAssetId] = useState<Asset['id'] | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [previewingAudioId, setPreviewingAudioId] = useState<Asset['id'] | null>(null);
+  const previewReqRef = useRef(0);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
+    void loadPublicAssetLibrary().then((items) => {
+      if (mounted.current) setLibraryAssets(items);
+    });
     return () => {
       mounted.current = false;
+      sharedAudioEngine.stopChannel('asset-preview');
       const recorder = recorderRef.current;
       if (!recorder) return;
       recorder.onstop = null;
@@ -56,12 +69,93 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ blobRepo }) => {
   const assets = Object.values(doc.assets).filter((a): a is Asset => {
     if (!a) return false;
     if (query && !a.name.toLowerCase().includes(query.toLowerCase())) return false;
-    if (category === 'character') return a.kind === 'character';
-    if (category === 'object') return (a.kind === 'artwork' && a.role === 'object') || a.kind === 'image';
-    if (category === 'background') return a.kind === 'artwork' && a.role === 'background';
+    if (category === 'library') return a.origin === 'uploaded';
+    if (category === 'character') return a.kind === 'character' || (a.kind === 'image' && a.role === 'character');
+    if (category === 'object') return (a.kind === 'artwork' && a.role === 'object') || (a.kind === 'image' && (!a.role || a.role === 'object'));
+    if (category === 'background') return (a.kind === 'artwork' && a.role === 'background') || (a.kind === 'image' && a.role === 'background');
     if (category === 'audio') return a.kind === 'audio';
     return true;
   });
+
+  const visibleLibraryAssets = libraryAssets.filter((item) => {
+    if (category === 'library') return false;
+    const alreadyInProject = Object.values(doc.assets).some(
+      (a) => a && a.tags.includes(`library:${item.path}`)
+    );
+    if (alreadyInProject) return false;
+    if (query && !item.name.toLowerCase().includes(query.toLowerCase())) return false;
+    if (category === 'object') return item.role === 'object';
+    if (category === 'background') return item.role === 'background';
+    if (category === 'character' || category === 'audio') return false;
+    return true;
+  });
+
+  const handleInsertLibraryAsset = (item: LoadedLibraryAsset) => {
+    const existing = Object.values(doc.assets).find(
+      (a): a is Asset => Boolean(a && a.tags.includes(`library:${item.path}`))
+    );
+    if (existing) {
+      handleInsertAsset(existing);
+      return;
+    }
+
+    const artworkId = createId<'artwork'>('art');
+    const artwork = { ...structuredClone(item.artwork), id: artworkId };
+    const assetId = createId<'asset'>('asset');
+    const now = nowIso();
+    const asset: Asset = {
+      id: assetId,
+      name: item.name,
+      origin: 'studio',
+      tags: ['svg', `library:${item.path}`],
+      createdAt: now,
+      updatedAt: now,
+      kind: 'artwork',
+      role: item.role,
+      artworkId,
+    };
+
+    dispatch({ type: 'addAsset', asset, artwork });
+
+    if (item.role === 'background') {
+      dispatch({
+        type: 'setSceneBackground',
+        sceneId: activeSceneId,
+        background: { kind: 'asset', assetId, fit: 'fill' },
+      });
+      return;
+    }
+
+    const objId = createId<'object'>('obj');
+    const aw = Math.max(1, item.artwork.artboard.width);
+    const ah = Math.max(1, item.artwork.artboard.height);
+    const maxDim = 220;
+    const scale = maxDim / Math.max(aw, ah);
+    dispatch({
+      type: 'addSceneObject',
+      sceneId: activeSceneId,
+      object: {
+        id: objId,
+        sceneId: activeSceneId,
+        name: item.name,
+        kind: 'artwork',
+        assetId,
+        transform: {
+          position: { x: 800, y: 400 },
+          size: { width: Math.round(aw * scale), height: Math.round(ah * scale) },
+          rotationDeg: 0,
+          flipX: false,
+          flipY: false,
+          anchor: { x: 0.5, y: 0.5 },
+        },
+        opacity: 1,
+        editorLocked: false,
+        editorHidden: false,
+        initiallyVisible: true,
+      },
+    });
+    selectObjects([objId]);
+  };
 
   const handleInsertAsset = (asset: Asset) => {
     if (asset.kind === 'artwork' && asset.role === 'background') {
@@ -149,80 +243,122 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ blobRepo }) => {
     selectObjects([objId]);
   };
 
+  const startAudioPreview = async (asset: AudioAsset) => {
+    const reqId = ++previewReqRef.current;
+    const blob = await blobRepo.get(asset.source.blobId);
+    if (!blob || reqId !== previewReqRef.current || !mounted.current) {
+      if (!blob && mounted.current) setStatusMsg(`Missing audio data for ${asset.name}.`);
+      return;
+    }
+    const res = await sharedAudioEngine.playBlob(
+      'asset-preview',
+      asset.source.blobId,
+      blob,
+      0.85,
+      0
+    );
+    if (reqId !== previewReqRef.current || !mounted.current) return;
+    if (res.ok) {
+      setPreviewingAudioId(asset.id);
+      setStatusMsg(null);
+    } else if (res.error && !res.error.includes('suspended')) {
+      setStatusMsg(`Audio preview error: ${res.error}`);
+    }
+  };
+
+  const stopAudioPreview = () => {
+    previewReqRef.current += 1;
+    sharedAudioEngine.stopChannel('asset-preview');
+    setPreviewingAudioId(null);
+  };
+
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (files.length === 0) return;
     setStatusMsg(null);
+    const errors: string[] = [];
 
-    if (file.type === 'image/svg+xml' || file.name.endsWith('.svg')) {
-      const text = await file.text();
-      const sanitized = sanitizeSvgMarkup(text);
-      if (!sanitized.ok) {
-        setStatusMsg(sanitized.error);
-        return;
+    for (const file of files) {
+      if (file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg')) {
+        const text = await file.text();
+        const sanitized = sanitizeSvgMarkup(text);
+        if (!sanitized.ok) {
+          errors.push(`${file.name}: ${sanitized.error}`);
+          continue;
+        }
+        const name = file.name.replace(/\.svg$/i, '');
+        const artwork = parseSvgToArtworkDocument(sanitized.svg, name);
+        const assetId = createId<'asset'>('asset');
+        const now = nowIso();
+        dispatch({
+          type: 'addAsset',
+          asset: {
+            id: assetId,
+            name,
+            origin: 'uploaded',
+            tags: ['svg'],
+            createdAt: now,
+            updatedAt: now,
+            kind: 'artwork',
+            role: 'object',
+            artworkId: artwork.id,
+          },
+          artwork,
+        });
+        continue;
       }
-      const name = file.name.replace(/\.svg$/i, '');
-      const artwork = parseSvgToArtworkDocument(sanitized.svg, name);
-      const assetId = createId<'asset'>('asset');
-      const now = nowIso();
-      dispatch({
-        type: 'addAsset',
-        asset: {
-          id: assetId,
-          name,
-          origin: 'uploaded',
-          tags: ['svg'],
-          createdAt: now,
-          updatedAt: now,
-          kind: 'artwork',
-          role: 'object',
-          artworkId: artwork.id,
-        },
-        artwork,
-      });
-      return;
-    }
 
-    if (file.type.startsWith('audio/')) {
-      const durationMs = await audioDuration(file);
-      const blobRef = await blobRepo.put(file);
-      const now = nowIso();
-      const asset: AudioAsset = {
-        id: createId<'asset'>('asset'),
-        name: file.name,
-        origin: 'uploaded',
-        tags: ['audio'],
-        createdAt: now,
-        updatedAt: now,
-        kind: 'audio',
-        source: blobRef,
-        durationMs,
-        category: 'voice',
-      };
-      dispatch({ type: 'addAsset', asset });
-      return;
-    }
-
-    if (file.type.startsWith('image/')) {
-      const image = await createImageBitmap(file);
-      const intrinsicSize = {width: image.width, height: image.height};
-      image.close();
-      const blobRef = await blobRepo.put(file);
-      const now = nowIso();
-      dispatch({
-        type: 'addAsset',
-        asset: {
+      if (file.type.startsWith('audio/')) {
+        const durationMs = await audioDuration(file);
+        const blobRef = await blobRepo.put(file);
+        const now = nowIso();
+        const asset: AudioAsset = {
           id: createId<'asset'>('asset'),
           name: file.name,
           origin: 'uploaded',
-          tags: ['image'],
+          tags: ['audio'],
           createdAt: now,
           updatedAt: now,
-          kind: 'image',
+          kind: 'audio',
           source: blobRef,
-          intrinsicSize,
-        },
-      });
+          durationMs,
+          category: 'voice',
+        };
+        dispatch({ type: 'addAsset', asset });
+        continue;
+      }
+
+      if (file.type.startsWith('image/')) {
+        const image = await createImageBitmap(file);
+        const intrinsicSize = { width: image.width, height: image.height };
+        image.close();
+        const blobRef = await blobRepo.put(file);
+        const now = nowIso();
+        const name = file.name.replace(/\.[^.]+$/, '') || file.name;
+        dispatch({
+          type: 'addAsset',
+          asset: {
+            id: createId<'asset'>('asset'),
+            name,
+            origin: 'uploaded',
+            tags: ['image'],
+            createdAt: now,
+            updatedAt: now,
+            kind: 'image',
+            role: 'object',
+            source: blobRef,
+            intrinsicSize,
+          },
+        });
+        continue;
+      }
+
+      errors.push(`${file.name}: Unsupported file format`);
+    }
+
+    if (errors.length > 0) {
+      setStatusMsg(errors.join(' · '));
     }
   };
 
@@ -309,6 +445,7 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ blobRepo }) => {
           <input
             ref={fileInputRef}
             type="file"
+            multiple
             accept=".svg,image/*,audio/*"
             className="cs-sr-only"
             onChange={(e) => void handleUpload(e).catch(error => setStatusMsg(String(error)))}
@@ -353,7 +490,7 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ blobRepo }) => {
           onChange={(e) => setQuery(e.target.value)}
         />
         <div className="cs-panel-content__pills">
-          {(['all', 'character', 'object', 'background', 'audio'] as const).map((cat) => (
+          {(['all', 'character', 'object', 'background', 'audio', 'library'] as const).map((cat) => (
             <button
               key={cat}
               type="button"
@@ -377,30 +514,196 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ blobRepo }) => {
               ? doc.artworks[asset.artworkId]
               : undefined;
 
+          const roleLabel =
+            asset.kind === 'artwork'
+              ? asset.role
+              : asset.kind === 'image'
+              ? (asset.role ?? 'object')
+              : asset.kind;
+
+          const isAudio = asset.kind === 'audio';
+          const isPreviewingAudio = isAudio && previewingAudioId === asset.id;
+
           return (
-            <button
+            <div
               key={asset.id}
-              type="button"
-              className="cs-asset-card"
-              onClick={() => handleInsertAsset(asset)}
+              className="cs-asset-card-wrap"
+              onMouseEnter={() => {
+                if (isAudio) void startAudioPreview(asset);
+              }}
+              onMouseLeave={() => {
+                if (isAudio) stopAudioPreview();
+              }}
             >
-              <div className="cs-asset-card__thumb">
-                {art ? (
-                  <ArtworkThumbnail artwork={art} />
-                ) : asset.kind === 'image' ? (<ImageThumbnail asset={asset}/>) : asset.kind === 'audio' ? (
-                  <Music size={22} color="#56B89D" />
+              <button
+                type="button"
+                className="cs-asset-card"
+                onClick={() => handleInsertAsset(asset)}
+              >
+                <div className="cs-asset-card__thumb">
+                  {art ? (
+                    <ArtworkThumbnail artwork={art} />
+                  ) : asset.kind === 'image' ? (<ImageThumbnail asset={asset}/>) : asset.kind === 'audio' ? (
+                    <Music size={22} color="#56B89D" />
+                  ) : (
+                    <span className="cs-list-item__meta">{asset.kind}</span>
+                  )}
+                </div>
+                {renamingAssetId === asset.id ? (
+                  <input
+                    type="text"
+                    className="cs-panel-content__search-input cs-asset-card__rename"
+                    aria-label={`Rename ${asset.name}`}
+                    value={renameDraft}
+                    autoFocus
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={() => {
+                      const trimmed = renameDraft.trim();
+                      if (trimmed && trimmed !== asset.name) {
+                        dispatch({ type: 'renameAsset', assetId: asset.id, name: trimmed });
+                      }
+                      setRenamingAssetId(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur();
+                      if (e.key === 'Escape') {
+                        setRenamingAssetId(null);
+                      }
+                    }}
+                  />
                 ) : (
-                  <span className="cs-list-item__meta">{asset.kind}</span>
+                  <div className="cs-asset-card__name">{asset.name}</div>
                 )}
-              </div>
-              <div className="cs-asset-card__name">{asset.name}</div>
-              <div className="cs-asset-card__tag">
-                {asset.kind === 'artwork' ? asset.role : asset.kind}
-              </div>
-            </button>
+                <div className="cs-asset-card__tag">{roleLabel}</div>
+              </button>
+              {isAudio && (
+                <button
+                  type="button"
+                  className={`cs-tool-btn cs-asset-card__preview-btn ${isPreviewingAudio ? 'cs-tool-btn--active' : ''}`}
+                  title={isPreviewingAudio ? `Stop ${asset.name}` : `Preview ${asset.name}`}
+                  aria-label={isPreviewingAudio ? `Stop preview ${asset.name}` : `Preview ${asset.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (isPreviewingAudio) stopAudioPreview();
+                    else void startAudioPreview(asset);
+                  }}
+                >
+                  {isPreviewingAudio ? <Square size={10} /> : <Play size={11} />}
+                </button>
+              )}
+              <button
+                type="button"
+                className="cs-tool-btn cs-asset-card__menu-btn"
+                title={`Options for ${asset.name}`}
+                aria-label={`Asset options for ${asset.name}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuAnchorEl(e.currentTarget);
+                  setMenuAssetId((cur) => (cur === asset.id ? null : asset.id));
+                }}
+              >
+                <MoreHorizontal size={13} />
+              </button>
+            </div>
           );
         })}
+        {visibleLibraryAssets.map((item) => (
+          <button
+            key={item.path}
+            type="button"
+            className="cs-asset-card"
+            onClick={() => handleInsertLibraryAsset(item)}
+          >
+            <div className="cs-asset-card__thumb">
+              <ArtworkThumbnail artwork={item.artwork} />
+            </div>
+            <div className="cs-asset-card__name">{item.name}</div>
+            <div className="cs-asset-card__tag">{item.role}</div>
+          </button>
+        ))}
       </div>
+
+      {assets.length === 0 && visibleLibraryAssets.length === 0 && (
+        <div className="cs-list-item__meta">
+          {category === 'library'
+            ? 'No uploaded assets yet. Click Upload to add SVG, image, or audio files.'
+            : 'No matching assets.'}
+        </div>
+      )}
+
+      {menuAssetId && doc.assets[menuAssetId] && (
+        <PropertyPopover
+          open={true}
+          anchorEl={menuAnchorEl}
+          title={doc.assets[menuAssetId]!.name}
+          width={180}
+          onClose={() => setMenuAssetId(null)}
+        >
+          {(() => {
+            const target = doc.assets[menuAssetId]!;
+            const isVisual = target.kind === 'artwork' || target.kind === 'character' || target.kind === 'image';
+            return (
+              <div className="cs-asset-menu">
+                <button
+                  type="button"
+                  className="cs-asset-menu__item"
+                  onClick={() => {
+                    setRenamingAssetId(target.id);
+                    setRenameDraft(target.name);
+                    setMenuAssetId(null);
+                  }}
+                >
+                  Rename
+                </button>
+                {isVisual && (
+                  <>
+                    <div className="cs-asset-menu__label">Set type</div>
+                    {(['object', 'character', 'background'] as const).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        className="cs-asset-menu__item"
+                        onClick={() => {
+                          dispatch({ type: 'setAssetRole', assetId: target.id, role: r }, `Set type ${r}`);
+                          setMenuAssetId(null);
+                        }}
+                      >
+                        {r.charAt(0).toUpperCase() + r.slice(1)}
+                      </button>
+                    ))}
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="cs-asset-menu__item"
+                  onClick={() => {
+                    dispatch({ type: 'duplicateAsset', assetId: target.id }, `Duplicate ${target.name}`);
+                    setMenuAssetId(null);
+                  }}
+                >
+                  Duplicate
+                </button>
+                {target.origin !== 'studio' && (
+                  <button
+                    type="button"
+                    className="cs-asset-menu__item cs-asset-menu__item--danger"
+                    onClick={() => {
+                      const res = dispatch({ type: 'deleteAsset', assetId: target.id }, `Delete ${target.name}`);
+                      if (!res.ok) {
+                        setStatusMsg(res.diagnostics[0]?.message ?? 'Cannot delete referenced asset.');
+                      }
+                      setMenuAssetId(null);
+                    }}
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+        </PropertyPopover>
+      )}
     </div>
   );
 };
