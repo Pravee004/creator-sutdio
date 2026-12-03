@@ -18,10 +18,14 @@ import {
   Lock,
   Magnet,
   Maximize2,
+  MousePointerClick,
+  Move,
   Music,
+  Palette,
   Pause,
   Play,
   Repeat,
+  RotateCw,
   SkipBack,
   SkipForward,
   Sparkles,
@@ -30,6 +34,7 @@ import {
   Type,
   Unlock,
   User,
+  UserCheck,
   Volume2,
   VolumeX,
   ZoomIn,
@@ -86,6 +91,40 @@ function renderLayerIcon(kind: SceneObject['kind']) {
   }
 }
 
+function renderPropertyIcon(property: string) {
+  if (property === 'position' || property === 'x' || property === 'y') {
+    return <Move size={13} className="cs-motion-row-header__prop-icon" />;
+  }
+  if (
+    property === 'scale' ||
+    property === 'scaleX' ||
+    property === 'scaleY' ||
+    property === 'width' ||
+    property === 'height'
+  ) {
+    return <Maximize2 size={13} className="cs-motion-row-header__prop-icon" />;
+  }
+  if (property === 'rotation') {
+    return <RotateCw size={13} className="cs-motion-row-header__prop-icon" />;
+  }
+  if (property === 'opacity') {
+    return <Eye size={13} className="cs-motion-row-header__prop-icon" />;
+  }
+  if (property === 'cornerRadius') {
+    return <Square size={13} className="cs-motion-row-header__prop-icon" />;
+  }
+  if (property === 'fill' || property === 'stroke' || property === 'color') {
+    return <Palette size={13} className="cs-motion-row-header__prop-icon" />;
+  }
+  if (property === 'pose') {
+    return <UserCheck size={13} className="cs-motion-row-header__prop-icon cs-motion-row-header__prop-icon--pose" />;
+  }
+  if (property.startsWith('effect:')) {
+    return <Sparkles size={13} className="cs-motion-row-header__prop-icon cs-motion-row-header__prop-icon--effect" />;
+  }
+  return <span className="cs-motion-row-header__prop-dot" />;
+}
+
 export const TimelineShell: React.FC = () => {
   const doc = useProjectStore((s) => s.document);
   const dispatch = useProjectStore((s) => s.dispatch);
@@ -99,6 +138,7 @@ export const TimelineShell: React.FC = () => {
   const timelineCollapsed = useEditorStore((s) => s.timelineCollapsed);
   const expandedLayerIds = useEditorStore((s) => s.expandedLayerIds);
   const timelineLoop = useEditorStore((s) => s.timelineLoop);
+  const isScrubPlaying = useEditorStore((s) => s.timelinePlaying);
   const timelineSnap = useEditorStore((s) => s.timelineSnap);
   const playheadMs = useEditorStore((s) => s.playheadMs);
   const preferences = useEditorStore((s) => s.preferences);
@@ -114,6 +154,8 @@ export const TimelineShell: React.FC = () => {
   const toggleTimelineCollapsed = useEditorStore((s) => s.toggleTimelineCollapsed);
   const toggleLayerExpanded = useEditorStore((s) => s.toggleLayerExpanded);
   const setTimelineLoop = useEditorStore((s) => s.setTimelineLoop);
+  const setIsScrubPlaying = useEditorStore((s) => s.setTimelinePlaying);
+  const toggleTimelinePlaying = useEditorStore((s) => s.toggleTimelinePlaying);
   const setTimelineSnap = useEditorStore((s) => s.setTimelineSnap);
   const setPlayheadMs = useEditorStore((s) => s.setPlayheadMs);
   const updatePreferences = useEditorStore((s) => s.updatePreferences);
@@ -122,7 +164,6 @@ export const TimelineShell: React.FC = () => {
   const toggleKeySelection = useEditorStore((s) => s.toggleKeySelection);
   const setCopiedKeys = useEditorStore((s) => s.setCopiedKeys);
 
-  const [isScrubPlaying, setIsScrubPlaying] = useState(false);
   const [dragClip, setDragClip] = useState<{ clipId: string; startMs: Ms; endMs: Ms } | null>(null);
   const [dragPreset, setDragPreset] = useState<{ actionId: string; startSceneMs: Ms; endSceneMs: Ms } | null>(null);
   const [dragKey, setDragKey] = useState<{ keyId: KeyframeId; deltaMs: number } | null>(null);
@@ -460,10 +501,15 @@ export const TimelineShell: React.FC = () => {
 
   const totalWidthPx = Math.max(800, Math.round(durationMs * pxPerMs) + 120);
   const tickStepMs = pxPerMs >= 0.16 ? 500 : pxPerMs >= 0.07 ? 1000 : 2000;
+  const minorStepMs = tickStepMs / 4;
   const secondTicks = Array.from(
     { length: Math.floor(durationMs / tickStepMs) + 1 },
     (_, i) => i * tickStepMs
   );
+  const minorTicks = Array.from(
+    { length: Math.floor(durationMs / minorStepMs) + 1 },
+    (_, i) => i * minorStepMs
+  ).filter((t) => t % tickStepMs !== 0);
 
   const fitTimelineToWidth = () => {
     const area = tracksAreaRef.current;
@@ -540,7 +586,7 @@ export const TimelineShell: React.FC = () => {
               type="button"
               className="cs-tool-btn"
               aria-label={isScrubPlaying ? 'Pause timeline scrub' : 'Play timeline scrub'}
-              onClick={() => setIsScrubPlaying((v) => !v)}
+              onClick={() => toggleTimelinePlaying()}
             >
               {isScrubPlaying ? <Pause size={14} /> : <Play size={14} />}
             </button>
@@ -889,11 +935,11 @@ export const TimelineShell: React.FC = () => {
                       }}
                     >
                       {child.kind === 'preset' ? (
-                        <Sparkles size={11} className="cs-motion-row-header__icon" />
+                        <Sparkles size={13} className="cs-motion-row-header__icon" />
                       ) : child.kind === 'interaction' ? (
-                        <Flag size={11} className="cs-motion-row-header__icon cs-motion-row-header__icon--activity" />
+                        <MousePointerClick size={13} className="cs-motion-row-header__icon cs-motion-row-header__icon--activity" />
                       ) : (
-                        <span className="cs-motion-row-header__prop-dot" />
+                        renderPropertyIcon(child.property)
                       )}
                       <span className="cs-motion-row-header__label" title={child.label}>
                         {child.label}
@@ -934,6 +980,13 @@ export const TimelineShell: React.FC = () => {
                     {t / 1000}s
                   </div>
                 ))}
+                {minorTicks.map((t) => (
+                  <div
+                    key={`m_${t}`}
+                    className="cs-timeline__minor-tick"
+                    style={{ left: `${Math.round(t * pxPerMs)}px` }}
+                  />
+                ))}
                 <div
                   className={`cs-timeline__playhead-cap ${autoKeyframe ? 'cs-timeline__playhead-cap--recording' : ''}`}
                   style={{ left: `${Math.round(playheadMs * pxPerMs)}px` }}
@@ -941,6 +994,13 @@ export const TimelineShell: React.FC = () => {
               </div>
 
               <div className="cs-timeline__tracks" style={{ width: `${totalWidthPx}px` }}>
+                {secondTicks.map((t) => (
+                  <div
+                    key={`grid_${t}`}
+                    className="cs-timeline__grid-line"
+                    style={{ left: `${Math.round(t * pxPerMs)}px` }}
+                  />
+                ))}
                 {flatRows.map((item) => {
                   if (item.kind === 'root') {
                     const r = item.row;
@@ -1221,8 +1281,12 @@ export const TimelineShell: React.FC = () => {
 
                   return (
                     <div key={child.id} className="cs-motion-lane cs-motion-lane--child">
-                      <span className="cs-motion-interaction-badge" title={child.label}>
-                        <Flag size={10} /> {child.label}
+                      <span
+                        className="cs-motion-interaction-badge"
+                        title={`Interaction trigger: ${child.label}`}
+                      >
+                        <MousePointerClick size={11} />
+                        <span>{child.label}</span>
                       </span>
                     </div>
                   );

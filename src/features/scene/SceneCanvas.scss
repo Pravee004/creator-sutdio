@@ -21,7 +21,7 @@
   gap: var(--cs-space-2);
   block-size: var(--cs-toolbar-height);
   padding-inline: var(--cs-space-3);
-  background: var(--cs-bg-panel);
+  background: var(--cs-bg-elevated);
   border-block-end: 1px solid var(--cs-border);
   flex-shrink: 0;
   overflow-x: auto;
@@ -42,11 +42,29 @@
     font-size: var(--cs-text-control);
   }
 
-  &__zoom {
-    min-inline-size: 42px;
+  &__zoom-input {
+    inline-size: 48px;
+    block-size: 24px;
+    padding-inline: 4px;
     text-align: center;
+    background: var(--cs-bg-input);
+    border: 1px solid var(--cs-border);
+    border-radius: var(--cs-radius-sm);
+    color: var(--cs-text);
     font-size: var(--cs-text-control);
-    color: var(--cs-text-secondary);
+    font-variant-numeric: tabular-nums;
+
+    &:focus {
+      outline: none;
+      border-color: var(--cs-accent);
+    }
+  }
+
+  &__zoom-btn {
+    inline-size: auto;
+    padding-inline: 6px;
+    font-size: var(--cs-text-meta);
+    font-variant-numeric: tabular-nums;
   }
 }
 
@@ -75,7 +93,20 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  padding: var(--cs-space-4);
+  padding: clamp(16px, 2vw, 32px);
+  touch-action: none;
+  background-color: var(--cs-bg-canvas);
+  background-image: radial-gradient(circle, var(--cs-canvas-dot) 1px, transparent 1px);
+  background-size: var(--cs-dot-step, 24px) var(--cs-dot-step, 24px);
+  background-position: calc(50% + var(--cs-pan-x, 0px)) calc(50% + var(--cs-pan-y, 0px));
+
+  &--hand {
+    cursor: grab;
+
+    &:active {
+      cursor: grabbing;
+    }
+  }
 }
 
 .cs-canvas-artboard-wrap {
@@ -104,9 +135,5 @@
   font-variant-numeric: tabular-nums;
 }
 
-.cs-canvas-stage {
-  padding: clamp(16px, 2vw, 32px);
-  touch-action: none;
-}
 .cs-motion-path { pointer-events:none; fill:none; stroke:var(--cs-accent); stroke-dasharray:5 3; stroke-width:1.75; vector-effect:non-scaling-stroke; }
 .cs-canvas-text-editor { display:block; width:100%; height:100%; resize:none; border:1px solid var(--cs-accent); background:var(--cs-bg-input); color:var(--cs-text); margin:0; padding:0; }

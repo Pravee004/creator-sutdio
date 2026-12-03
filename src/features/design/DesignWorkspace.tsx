@@ -85,7 +85,7 @@ export const DesignWorkspace: React.FC = () => {
         <div className="cs-design-empty__card">
           <h2 className="cs-design-empty__title">Create New Artwork</h2>
           <p className="cs-design-empty__desc">
-            Choose what you want to design in isolation, or select an object in Scene Mode and click <strong>Edit in Design</strong>.
+            Choose what you want to design in isolation, or select an object in Scene Mode and switch to <strong>Design</strong>.
           </p>
           <div className="cs-design-empty__options">
             <button

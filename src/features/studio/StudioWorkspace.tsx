@@ -39,6 +39,7 @@ import { TimelineShell } from '../scene/timeline/TimelineShell';
 import { DesignWorkspace } from '../design/DesignWorkspace';
 import { LessonPlayer } from '../player/LessonPlayer';
 import { StudioSearch } from './StudioSearch';
+import { useStudioShortcuts } from './useStudioShortcuts';
 const ExportDialog = React.lazy(() => import('./ExportDialog').then(module => ({default:module.ExportDialog})));
 import './StudioWorkspace.scss';
 
@@ -153,43 +154,12 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
     coordinator.scheduleSave(doc);
   }, [doc, coordinator]);
 
-  // Global keyboard shortcuts (Undo/Redo/Save)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isInput =
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
-      if (target?.tagName === 'SELECT' || isInput || target?.closest('[role="dialog"]') || e.isComposing) return;
-      const design = useEditorStore.getState().mode === 'design';
-
-      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
-        const key = e.key.toLowerCase();
-        if (design) {
-          const keys = {v:'select',u:'shape',t:'text',a:'node',p:'pen',b:'brush',i:'eyedropper',e:'eraser'} as const;
-          const tool = keys[key as keyof typeof keys];
-          if (tool) useDesignDraftStore.getState().setActiveTool(tool);
-        } else {
-          const keys = {v:'select',u:'shape',t:'text',h:'hand'} as const;
-          const tool = keys[key as keyof typeof keys];
-          if (tool) useEditorStore.getState().setActiveTool(tool);
-          if (key === 'escape') useEditorStore.getState().cancelCanvasPick();
-        }
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (design) {
-          const draft = useDesignDraftStore.getState();
-          if (e.shiftKey) draft.redoDraft(); else draft.undoDraft();
-        } else if (e.shiftKey) redo();
-        else undo();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        if (doc) void coordinator.flush(doc.id);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [doc, coordinator, undo, redo]);
+  // Centralized studio-level keyboard shortcuts (Spacebar playback, Undo/Redo/Save, tools, playhead)
+  useStudioShortcuts({
+    onSave: () => {
+      if (doc) void coordinator.flush(doc.id);
+    },
+  });
 
   const handleModeSwitch = (nextMode: 'scene' | 'design') => {
     if (nextMode === mode) return;

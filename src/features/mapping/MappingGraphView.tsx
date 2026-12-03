@@ -23,7 +23,7 @@ export const MappingGraphView: React.FC = () => {
     <div className="cs-mapping-view">
       <div className="cs-mapping-view__bar">
         <div className="cs-mapping-view__title">
-          <Zap size={16} color="#8B7CF6" />
+          <Zap size={16} color="var(--cs-accent)" />
           <span>Event Mapping Flow — {doc.scenes[activeSceneId]?.name}</span>
           <span className="cs-mapping-view__hint">(Canonical Rules Projection)</span>
         </div>

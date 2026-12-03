@@ -67,8 +67,8 @@
 
     &--active {
       background: var(--cs-bg-selected);
-      border-color: var(--cs-accent);
-      color: var(--cs-accent-strong);
+      border-color: var(--cs-border-strong);
+      color: var(--cs-text);
     }
   }
 
@@ -97,7 +97,7 @@
 
   &--active {
     background: var(--cs-bg-selected);
-    border-color: var(--cs-accent);
+    border-color: var(--cs-border-strong);
   }
 
   &__main {

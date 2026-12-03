@@ -2,7 +2,7 @@ import { SceneSpotlight } from '../../components/render/SceneSpotlight';
 import { ObjectHighlight } from '../../components/render/ObjectHighlight';
 import { MotionPathOverlay } from './MotionPathOverlay';
 import { MotionPathControls } from './MotionPathControls';
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
@@ -10,13 +10,13 @@ import {
   Copy,
   FlipHorizontal2,
   FlipVertical2,
+  Focus,
   Grid,
   Hand,
   Layers,
   Maximize2,
   Minus,
   MousePointer2,
-  Paintbrush,
   Square,
   Trash2,
   Type,
@@ -26,7 +26,6 @@ import { createId } from '../../domain/ids';
 import type { ObjectId, SceneObject, Transform } from '../../domain/models';
 import { useProjectStore } from '../../application/projectStore';
 import { useEditorStore, type SceneToolId } from '../../application/editorStore';
-import { openObjectArtwork } from '../../application/openObjectArtwork';
 import { evaluateSceneVisualState } from '../../engines/actions';
 import { compileScene } from '../../engines/timeline';
 import { commitPropertyValue } from './panels/propertyKeyframeAdapter';
@@ -63,7 +62,6 @@ export const SceneCanvas: React.FC = () => {
   const setTransientTransform = useEditorStore((s) => s.setTransientTransform);
   const clearTransientTransforms = useEditorStore((s) => s.clearTransientTransforms);
   const updatePreferences = useEditorStore((s) => s.updatePreferences);
-  const setMode = useEditorStore((s) => s.setMode);
   const cancelCanvasPick = useEditorStore((s) => s.cancelCanvasPick);
 
 
@@ -77,6 +75,7 @@ export const SceneCanvas: React.FC = () => {
   const stageRef = useRef<HTMLDivElement>(null);
   const [fitZoom, setFitZoom] = useState(0.45);
   const [fitView, setFitView] = useState(true);
+  const [zoomDraft, setZoomDraft] = useState<string | null>(null);
   const canvasW = doc?.settings.canvas.width ?? 1920;
   const canvasH = doc?.settings.canvas.height ?? 1080;
   const zoom = fitView ? fitZoom : viewport.zoom;
@@ -87,16 +86,66 @@ export const SceneCanvas: React.FC = () => {
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return;
       const { width, height } = entry.contentRect;
-      setFitZoom(Math.min(width / canvasW, height / canvasH));
+      if (width > 0 && height > 0) {
+        setFitZoom(Math.max(0.05, Math.min(width / canvasW, height / canvasH)));
+      }
     });
     observer.observe(stage);
     return () => observer.disconnect();
   }, [canvasW, canvasH, activeSceneId]);
 
-  const changeZoom = (value: number) => {
+  const changeZoom = (value: number, anchorClient?: { x: number; y: number }) => {
+    const clamped = Math.max(0.05, Math.min(4, value));
+    const currentZoom = fitView ? fitZoom : viewport.zoom;
+    if (anchorClient && stageRef.current) {
+      const rect = stageRef.current.getBoundingClientRect();
+      const cx = anchorClient.x - (rect.left + rect.width / 2);
+      const cy = anchorClient.y - (rect.top + rect.height / 2);
+      const scale = clamped / currentZoom;
+      setFitView(false);
+      setViewport({
+        zoom: clamped,
+        x: cx - (cx - viewport.x) * scale,
+        y: cy - (cy - viewport.y) * scale,
+      });
+      return;
+    }
     setFitView(false);
-    setViewport({ zoom: Math.max(0.05, Math.min(4, value)) });
+    setViewport({ zoom: clamped });
   };
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const ed = useEditorStore.getState();
+      const curZoom = fitView ? fitZoom : ed.viewport.zoom;
+      if (e.ctrlKey || e.metaKey) {
+        const factor = Math.exp(-e.deltaY * 0.008);
+        const nextZoom = Math.max(0.05, Math.min(4, curZoom * factor));
+        const rect = stage.getBoundingClientRect();
+        const cx = e.clientX - (rect.left + rect.width / 2);
+        const cy = e.clientY - (rect.top + rect.height / 2);
+        const scale = nextZoom / curZoom;
+        setFitView(false);
+        ed.setViewport({
+          zoom: nextZoom,
+          x: cx - (cx - ed.viewport.x) * scale,
+          y: cy - (cy - ed.viewport.y) * scale,
+        });
+      } else {
+        setFitView(false);
+        ed.setViewport({
+          zoom: curZoom,
+          x: ed.viewport.x - e.deltaX,
+          y: ed.viewport.y - e.deltaY,
+        });
+      }
+    };
+    stage.addEventListener('wheel', onWheel, { passive: false });
+    return () => stage.removeEventListener('wheel', onWheel);
+  }, [fitView, fitZoom]);
 
   if (!doc || !activeSceneId || !doc.scenes[activeSceneId]) {
     return (
@@ -120,29 +169,43 @@ export const SceneCanvas: React.FC = () => {
     };
   };
 
+  const startStagePan = (e: React.PointerEvent) => {
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = viewport.x;
+    const origY = viewport.y;
+    const curZoom = fitView ? fitZoom : viewport.zoom;
+    setFitView(false);
+    setViewport({ zoom: curZoom });
+    const onMove = (ev: PointerEvent) => {
+      setViewport({ x: origX + (ev.clientX - startX), y: origY + (ev.clientY - startY) });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button === 1 || (e.button === 0 && activeToolId === 'hand')) {
+      e.preventDefault();
+      startStagePan(e);
+    }
+  };
+
   const handleBackgroundPointerDown = (e: React.PointerEvent) => {
+    if (e.button === 1 || (e.button === 0 && activeToolId === 'hand')) {
+      e.stopPropagation();
+      startStagePan(e);
+      return;
+    }
     if(e.button!==0)return;
     if (canvasPickRequest?.onPickPoint) {
       const pt = clientToWorld(e.clientX, e.clientY);
       canvasPickRequest.onPickPoint(Math.round(pt.x), Math.round(pt.y));
       cancelCanvasPick();
-      return;
-    }
-
-    if (activeToolId === 'hand') {
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const origX = viewport.x;
-      const origY = viewport.y;
-      const onMove = (ev: PointerEvent) => {
-        setViewport({ x: origX + (ev.clientX - startX), y: origY + (ev.clientY - startY) });
-      };
-      const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
       return;
     }
 
@@ -417,11 +480,6 @@ export const SceneCanvas: React.FC = () => {
     window.addEventListener('pointerup', onUp);
   };
 
-  const openSelectedInDesign = () => {
-    const obj = selectedObjectIds[0] && doc.objects[selectedObjectIds[0]];
-    if (obj) { openObjectArtwork(doc, obj); setMode('design'); }
-  };
-
   const renderSceneObject = (obj: SceneObject) => {
     if (obj.editorHidden) return null;
     const ev = (hoverPreview?.objectId === obj.id ? hoverPreview.evaluated : undefined) ?? evaluated[obj.id];
@@ -489,7 +547,7 @@ export const SceneCanvas: React.FC = () => {
               width={width}
               height={height}
               fill="none"
-              stroke="#B6A5FF"
+              stroke="var(--cs-accent)"
               strokeWidth={3}
             />
             {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => {
@@ -503,8 +561,8 @@ export const SceneCanvas: React.FC = () => {
                   width={16}
                   height={16}
                   rx={3}
-                  fill="#F2F2F5"
-                  stroke="#8B7CF6"
+                  fill="var(--cs-text)"
+                  stroke="var(--cs-accent)"
                   strokeWidth={3}
                   onPointerDown={(e) => handleResizePointerDown(obj, corner, e)}
                 />
@@ -532,7 +590,41 @@ export const SceneCanvas: React.FC = () => {
   ];
 
   const primarySelectedObj = selectedObjectIds[0] ? doc.objects[selectedObjectIds[0]] : undefined;
-  const canEditInDesign = primarySelectedObj?.kind === 'character' || primarySelectedObj?.kind === 'artwork';
+
+  const fitSelectedToView = () => {
+    const stage = stageRef.current;
+    if (!stage || selectedObjectIds.length === 0) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const id of selectedObjectIds) {
+      const o = doc.objects[id];
+      if (!o) continue;
+      const t = transientTransforms[id] ?? evaluated[id]?.transform ?? o.transform;
+      minX = Math.min(minX, t.position.x);
+      minY = Math.min(minY, t.position.y);
+      maxX = Math.max(maxX, t.position.x + t.size.width);
+      maxY = Math.max(maxY, t.position.y + t.size.height);
+    }
+    if (!Number.isFinite(minX)) return;
+    const rect = stage.getBoundingClientRect();
+    const boxW = Math.max(40, maxX - minX);
+    const boxH = Math.max(40, maxY - minY);
+    const nextZoom = Math.max(0.1, Math.min(4, Math.min((rect.width - 64) / boxW, (rect.height - 64) / boxH)));
+    const objCx = (minX + maxX) / 2;
+    const objCy = (minY + maxY) / 2;
+    setFitView(false);
+    setViewport({
+      zoom: nextZoom,
+      x: -(objCx - canvasW / 2) * nextZoom,
+      y: -(objCy - canvasH / 2) * nextZoom,
+    });
+  };
+
+  let dotStep = 24 * zoom;
+  while (dotStep < 12) dotStep *= 2;
+  while (dotStep > 48) dotStep /= 2;
 
   return (
     <div className="cs-canvas-area">
@@ -568,12 +660,6 @@ export const SceneCanvas: React.FC = () => {
 
         {selectedObjectIds.length > 0 && (
           <div className="cs-canvas-toolbar__group">
-            {canEditInDesign && (
-              <button type="button" className="cs-btn cs-btn--sm cs-btn--primary" onClick={openSelectedInDesign}>
-                <Paintbrush size={13} />
-                <span>Edit in Design</span>
-              </button>
-            )}
             <button
               type="button"
               className="cs-tool-btn"
@@ -730,7 +816,32 @@ export const SceneCanvas: React.FC = () => {
           >
             <Minus size={14} />
           </button>
-          <span className="cs-canvas-toolbar__zoom tabular-nums">{Math.round(zoom * 100)}%</span>
+          <input
+            type="text"
+            className="cs-canvas-toolbar__zoom-input"
+            aria-label="Zoom percentage"
+            value={zoomDraft ?? `${Math.round(zoom * 100)}%`}
+            onFocus={(e) => {
+              setZoomDraft(`${Math.round(zoom * 100)}`);
+              e.currentTarget.select();
+            }}
+            onChange={(e) => setZoomDraft(e.target.value)}
+            onBlur={() => {
+              if (zoomDraft !== null) {
+                const parsed = parseFloat(zoomDraft.replace('%', '').trim());
+                if (Number.isFinite(parsed) && parsed > 0) changeZoom(parsed / 100);
+                setZoomDraft(null);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                setZoomDraft(null);
+                e.currentTarget.blur();
+              }
+            }}
+          />
           <button
             type="button"
             className="cs-tool-btn"
@@ -742,8 +853,27 @@ export const SceneCanvas: React.FC = () => {
           </button>
           <button
             type="button"
+            className="cs-tool-btn cs-canvas-toolbar__zoom-btn"
+            title="Reset to 100% zoom"
+            aria-label="Reset to 100% zoom"
+            onClick={() => { setFitView(false); setViewport({ zoom: 1, x: 0, y: 0 }); }}
+          >
+            100%
+          </button>
+          <button
+            type="button"
             className="cs-tool-btn"
-            title="Fit artboard"
+            title="Fit selected object"
+            aria-label="Fit selected object"
+            disabled={selectedObjectIds.length === 0}
+            onClick={fitSelectedToView}
+          >
+            <Focus size={14} />
+          </button>
+          <button
+            type="button"
+            className="cs-tool-btn"
+            title="Fit scene to viewport"
             aria-label="Fit artboard"
             onClick={() => { setFitView(true); setViewport({ x: 0, y: 0 }); }}
           >
@@ -763,7 +893,16 @@ export const SceneCanvas: React.FC = () => {
 
       {/* Pasteboard & Artboard */}
       <div className="cs-canvas-caption"><span>{scene.name}</span><span>{canvasW} × {canvasH}</span></div>
-      <div className="cs-canvas-stage" ref={stageRef}>
+      <div
+        className={`cs-canvas-stage ${activeToolId === 'hand' ? 'cs-canvas-stage--hand' : ''}`}
+        ref={stageRef}
+        onPointerDown={handleStagePointerDown}
+        style={{
+          ['--cs-dot-step' as string]: `${dotStep}px`,
+          ['--cs-pan-x' as string]: `${viewport.x}px`,
+          ['--cs-pan-y' as string]: `${viewport.y}px`,
+        }}
+      >
         <div
           className="cs-canvas-artboard-wrap"
           style={{
@@ -811,10 +950,10 @@ export const SceneCanvas: React.FC = () => {
             <MotionPathOverlay zoom={zoom}/>
             {/* Snap Guides */}
             {snapGuide?.x !== undefined && (
-              <line x1={snapGuide.x} y1={0} x2={snapGuide.x} y2={canvasH} stroke="#8B7CF6" strokeWidth={2} strokeDasharray="8 6" pointerEvents="none" />
+              <line x1={snapGuide.x} y1={0} x2={snapGuide.x} y2={canvasH} stroke="var(--cs-accent)" strokeWidth={2} strokeDasharray="8 6" pointerEvents="none" />
             )}
             {snapGuide?.y !== undefined && (
-              <line x1={0} y1={snapGuide.y} x2={canvasW} y2={snapGuide.y} stroke="#8B7CF6" strokeWidth={2} strokeDasharray="8 6" pointerEvents="none" />
+              <line x1={0} y1={snapGuide.y} x2={canvasW} y2={snapGuide.y} stroke="var(--cs-accent)" strokeWidth={2} strokeDasharray="8 6" pointerEvents="none" />
             )}
           </svg>
         </div>

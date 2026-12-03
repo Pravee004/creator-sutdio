@@ -6,12 +6,15 @@ import { useProjectStore } from '../../../../application/projectStore';
 import { useEditorStore } from '../../../../application/editorStore';
 import { buildTimelineRows, type TimelineLayerRow } from '../timelineRowModel';
 import { TimelineShell } from '../TimelineShell';
+import { useStudioShortcuts } from '../../../studio/useStudioShortcuts';
 import { togglePropertyKeyframe } from '../../panels/propertyKeyframeAdapter';
 import { buildEffectsPatch, createDefaultEffect } from '../../../../engines/effectRegistry';
 import type { SceneObject } from '../../../../domain/models';
 
 describe('09 — Dynamic Motion Timeline', () => {
   beforeEach(() => {
+    useEditorStore.getState().setMode('scene');
+    useEditorStore.getState().setTimelinePlaying(false);
     useEditorStore.getState().setSelectedKeys([]);
     useEditorStore.getState().setCopiedKeys([]);
     useEditorStore.getState().setAutoKeyframe(false);
@@ -85,5 +88,60 @@ describe('09 — Dynamic Motion Timeline', () => {
     const collapseBtn = screen.getByRole('button', { name: `Collapse ${ruby.name}` });
     fireEvent.click(collapseBtn);
     expect(useEditorStore.getState().expandedLayerIds[ruby.id]).toBe(false);
+  });
+
+  it('handles Spacebar playback toggle, repeat guard, input guard, Home/End, and Arrow frame stepping', () => {
+    const doc = createNumberWorkshopProject();
+    useProjectStore.getState().openProject(doc);
+    useEditorStore.getState().setActiveScene(doc.sceneOrder[0]!);
+
+    const StudioShortcutWrapper = () => {
+      useStudioShortcuts();
+      return <TimelineShell />;
+    };
+    render(<StudioShortcutWrapper />);
+
+    // Initially paused
+    expect(screen.getByRole('button', { name: 'Play timeline scrub' })).toBeInTheDocument();
+
+    // Spacebar starts playback
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    expect(screen.getByRole('button', { name: 'Pause timeline scrub' })).toBeInTheDocument();
+
+    // Spacebar also works when a workspace button/layer row has focus
+    const playBtn = screen.getByRole('button', { name: 'Pause timeline scrub' });
+    playBtn.focus();
+    fireEvent.keyDown(playBtn, { key: ' ', code: 'Space' });
+    expect(screen.getByRole('button', { name: 'Play timeline scrub' })).toBeInTheDocument();
+    fireEvent.keyDown(playBtn, { key: ' ', code: 'Space' });
+    expect(screen.getByRole('button', { name: 'Pause timeline scrub' })).toBeInTheDocument();
+
+    // Repeated Spacebar keydown does not toggle
+    fireEvent.keyDown(window, { key: ' ', code: 'Space', repeat: true });
+    expect(screen.getByRole('button', { name: 'Pause timeline scrub' })).toBeInTheDocument();
+
+    // Spacebar while typing in an input does not toggle
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    fireEvent.keyDown(input, { key: ' ', code: 'Space' });
+    expect(screen.getByRole('button', { name: 'Pause timeline scrub' })).toBeInTheDocument();
+    input.remove();
+
+    // Spacebar again pauses playback
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    expect(screen.getByRole('button', { name: 'Play timeline scrub' })).toBeInTheDocument();
+
+    // Frame stepping & Home/End
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(useEditorStore.getState().playheadMs).toBeGreaterThan(0);
+
+    fireEvent.keyDown(window, { key: 'Home' });
+    expect(useEditorStore.getState().playheadMs).toBe(0);
+
+    fireEvent.keyDown(window, { key: 'End' });
+    expect(useEditorStore.getState().playheadMs).toBeGreaterThan(0);
+
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(useEditorStore.getState().playheadMs).toBeGreaterThan(0);
   });
 });

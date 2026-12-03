@@ -65,6 +65,7 @@ export interface EditorSessionState {
   timelineCollapsed: boolean;
   expandedLayerIds: Record<string, boolean>;
   timelineLoop: boolean;
+  timelinePlaying: boolean;
   timelineSnap: boolean;
   showMotionPath: boolean;
   motionPathEditMode: boolean;
@@ -100,6 +101,8 @@ export interface EditorSessionState {
   toggleLayerExpanded: (objectId: ObjectId) => void;
   setLayerExpanded: (objectId: ObjectId, expanded: boolean) => void;
   setTimelineLoop: (loop: boolean) => void;
+  setTimelinePlaying: (playing: boolean) => void;
+  toggleTimelinePlaying: () => void;
   setTimelineSnap: (snap: boolean) => void;
   setShowMotionPath: (show: boolean) => void;
   setMotionPathEditMode: (editing: boolean) => void;
@@ -136,6 +139,7 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
   timelineCollapsed: false,
   expandedLayerIds: {},
   timelineLoop: false,
+  timelinePlaying: false,
   timelineSnap: true,
   showMotionPath: true,
   motionPathEditMode: false,
@@ -149,7 +153,7 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
   preferences: typeof window !== 'undefined' ? prefsRepo.load() : { ...DEFAULT_PREFERENCES },
   canvasPickRequest: null,
 
-  setMode: (mode) => set({ mode, hoverPreview: null }),
+  setMode: (mode) => set({ mode, hoverPreview: null, timelinePlaying: false }),
 
   setActiveScene: (sceneId) =>
     set({
@@ -160,6 +164,7 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
       selectedActionId: null,
       hoverPreview: null,
       timeline: { kind: 'scene' },
+      timelinePlaying: false,
       playheadMs: 0,
     }),
 
@@ -213,6 +218,8 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
       },
     })),
   setTimelineLoop: (timelineLoop) => set({ timelineLoop }),
+  setTimelinePlaying: (timelinePlaying) => set({ timelinePlaying }),
+  toggleTimelinePlaying: () => set((s) => ({ timelinePlaying: !s.timelinePlaying })),
   setTimelineSnap: (timelineSnap) => set({ timelineSnap }),
   setShowMotionPath: (showMotionPath) => set({ showMotionPath }),
   setMotionPathEditMode: (motionPathEditMode) => set({ motionPathEditMode }),

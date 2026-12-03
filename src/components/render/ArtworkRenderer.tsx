@@ -278,7 +278,7 @@ export const ArtworkSvgNodes: React.FC<ArtworkSvgNodesProps> = ({
             width={width + 4}
             height={height + 4}
             fill="none"
-            stroke="#B6A5FF"
+            stroke="var(--cs-accent)"
             strokeWidth={2}
             strokeDasharray="4 3"
           />
