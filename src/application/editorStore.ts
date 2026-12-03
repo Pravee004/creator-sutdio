@@ -79,6 +79,8 @@ export interface EditorSessionState {
   transientTransforms: Partial<Record<ObjectId, Transform>>;
   hoverPreview: { objectId: ObjectId; evaluated: EvaluatedObjectState } | null;
   manualPoseInspection: { objectId: ObjectId; poseId: PoseId } | null;
+  inlineTextDraft: { targetId: string; text: string } | null;
+  editingGroupId: ObjectId | null;
   autoKeyframe: boolean;
   scaleLinked: boolean;
   dimLinked: boolean;
@@ -122,6 +124,8 @@ export interface EditorSessionState {
   clearTransientTransforms: () => void;
   setHoverPreview: (preview: { objectId: ObjectId; evaluated: EvaluatedObjectState } | null) => void;
   setManualPoseInspection: (inspection: { objectId: ObjectId; poseId: PoseId } | null) => void;
+  setInlineTextDraft: (draft: { targetId: string; text: string } | null) => void;
+  setEditingGroupId: (groupId: ObjectId | null) => void;
   setAutoKeyframe: (enabled: boolean) => void;
   setScaleLinked: (linked: boolean) => void;
   setDimLinked: (linked: boolean) => void;
@@ -163,6 +167,8 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
   transientTransforms: {},
   hoverPreview: null,
   manualPoseInspection: null,
+  inlineTextDraft: null,
+  editingGroupId: null,
   autoKeyframe: false,
   scaleLinked: true,
   dimLinked: false,
@@ -334,6 +340,8 @@ export const useEditorStore = create<EditorSessionState>((set, get) => ({
   clearTransientTransforms: () => set({ transientTransforms: {} }),
   setHoverPreview: (hoverPreview) => set({ hoverPreview }),
   setManualPoseInspection: (manualPoseInspection) => set({ manualPoseInspection }),
+  setInlineTextDraft: (inlineTextDraft) => set({ inlineTextDraft }),
+  setEditingGroupId: (editingGroupId) => set({ editingGroupId }),
   setAutoKeyframe: (autoKeyframe) => set({ autoKeyframe }),
   setScaleLinked: (scaleLinked) => set({ scaleLinked }),
   setDimLinked: (dimLinked) => set({ dimLinked }),

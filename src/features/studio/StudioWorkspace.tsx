@@ -26,6 +26,7 @@ import { useEditorStore, type ScenePanelKey } from '../../application/editorStor
 import { useDesignDraftStore } from '../../application/designDraftStore';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { ModalDialog } from '../../components/ui/ModalDialog';
+import { Tooltip } from '../../components/ui/Tooltip';
 import { SceneCanvas } from '../scene/SceneCanvas';
 import { ScenesPanel } from '../scene/panels/ScenesPanel';
 import { LayersPanel } from '../scene/panels/LayersPanel';
@@ -269,18 +270,19 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
       {/* Top Application Bar (52px) */}
       <header className="cs-topbar">
         <div className="cs-topbar__left">
-          <button
-            type="button"
-            className="cs-tool-btn"
-            title="Back to Projects"
-            aria-label="Back to Projects"
-            onClick={() => {
-              if (mode === 'design' && designDraft.dirty && !window.confirm('Discard unsaved artwork and return to projects?')) return;
-              void coordinator.flush(doc.id).then(saved => { if (saved) { designDraft.closeDraft(); setMode('scene'); navigate('/'); } });
-            }}
-          >
-            <PanelsTopLeft size={18} />
-          </button>
+          <Tooltip label="Back to Projects">
+            <button
+              type="button"
+              className="cs-tool-btn"
+              aria-label="Back to Projects"
+              onClick={() => {
+                if (mode === 'design' && designDraft.dirty && !window.confirm('Discard unsaved artwork and return to projects?')) return;
+                void coordinator.flush(doc.id).then(saved => { if (saved) { designDraft.closeDraft(); setMode('scene'); navigate('/'); } });
+              }}
+            >
+              <PanelsTopLeft size={18} />
+            </button>
+          </Tooltip>
 
           {editingTitle ? (
             <input
@@ -337,26 +339,28 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
         <div className="cs-topbar__right">
           <StudioSearch/>
-          <button
-            type="button"
-            className="cs-tool-btn"
-            title="Undo (Ctrl/Cmd+Z)"
-            aria-label="Undo"
-            disabled={mode === 'design' ? !designDraft.undoStack.length : !undoStack.length}
-            onClick={() => mode === 'design' ? designDraft.undoDraft() : undo()}
-          >
-            <Undo2 size={16} />
-          </button>
-          <button
-            type="button"
-            className="cs-tool-btn"
-            title="Redo (Ctrl/Cmd+Shift+Z)"
-            aria-label="Redo"
-            disabled={mode === 'design' ? !designDraft.redoStack.length : !redoStack.length}
-            onClick={() => mode === 'design' ? designDraft.redoDraft() : redo()}
-          >
-            <Redo2 size={16} />
-          </button>
+          <Tooltip label="Undo" shortcut="Cmd/Ctrl + Z" disabled={mode === 'design' ? !designDraft.undoStack.length : !undoStack.length}>
+            <button
+              type="button"
+              className="cs-tool-btn"
+              aria-label="Undo"
+              disabled={mode === 'design' ? !designDraft.undoStack.length : !undoStack.length}
+              onClick={() => mode === 'design' ? designDraft.undoDraft() : undo()}
+            >
+              <Undo2 size={16} />
+            </button>
+          </Tooltip>
+          <Tooltip label="Redo" shortcut="Cmd/Ctrl + Shift + Z" disabled={mode === 'design' ? !designDraft.redoStack.length : !redoStack.length}>
+            <button
+              type="button"
+              className="cs-tool-btn"
+              aria-label="Redo"
+              disabled={mode === 'design' ? !designDraft.redoStack.length : !redoStack.length}
+              onClick={() => mode === 'design' ? designDraft.redoDraft() : redo()}
+            >
+              <Redo2 size={16} />
+            </button>
+          </Tooltip>
           <button
             type="button"
             className="cs-btn cs-btn--sm"
@@ -407,15 +411,16 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 </button>
               );
             })}
-            <button
-              type="button"
-              className="cs-nav-rail__collapse"
-              title={leftPanelCollapsed ? 'Expand panel' : 'Collapse panel'}
-              aria-label={leftPanelCollapsed ? 'Expand panel' : 'Collapse panel'}
-              onClick={toggleLeftPanelCollapsed}
-            >
-              {leftPanelCollapsed ? <ChevronRight size={16} /> : <PanelLeftClose size={16} />}
-            </button>
+            <Tooltip label={leftPanelCollapsed ? 'Expand panel' : 'Collapse panel'} placement="right">
+              <button
+                type="button"
+                className="cs-nav-rail__collapse"
+                aria-label={leftPanelCollapsed ? 'Expand panel' : 'Collapse panel'}
+                onClick={toggleLeftPanelCollapsed}
+              >
+                {leftPanelCollapsed ? <ChevronRight size={16} /> : <PanelLeftClose size={16} />}
+              </button>
+            </Tooltip>
           </nav>
 
           {/* Single Contextual Left Panel (Resizable) */}

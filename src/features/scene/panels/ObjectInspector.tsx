@@ -158,6 +158,7 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
   const setHoverPreview = useEditorStore((s) => s.setHoverPreview);
   const manualPoseInspection = useEditorStore((s) => s.manualPoseInspection);
   const setManualPoseInspection = useEditorStore((s) => s.setManualPoseInspection);
+  const inlineTextDraft = useEditorStore((s) => s.inlineTextDraft);
 
   const scaleLinked = useEditorStore((s) => s.scaleLinked);
   const setScaleLinked = useEditorStore((s) => s.setScaleLinked);
@@ -1102,7 +1103,11 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
               className="property-field__textarea"
               aria-label="Text content"
               rows={2}
-              value={textObj.text}
+              value={
+                inlineTextDraft && inlineTextDraft.targetId === primary.id
+                  ? inlineTextDraft.text
+                  : textObj.text
+              }
               onChange={(e) =>
                 dispatch({
                   type: 'updateSceneObject',

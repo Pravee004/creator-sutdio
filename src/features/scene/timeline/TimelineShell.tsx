@@ -43,6 +43,7 @@ import {
 import type { ActionId, Easing, KeyframeId, Ms, ObjectId, SceneObject } from '../../../domain/models';
 import { useProjectStore } from '../../../application/projectStore';
 import { useEditorStore } from '../../../application/editorStore';
+import { Tooltip } from '../../../components/ui/Tooltip';
 import { getEffectiveSceneDuration, getObjectClip, getObjectLocalActions } from '../../../engines/timeline';
 import { evaluateSceneVisualState } from '../../../engines/actions';
 import { getEasingLabel, normalizeEasing } from '../../../engines/easing';
@@ -272,12 +273,22 @@ export const TimelineShell: React.FC = () => {
 
   const flatRows: FlatDisplayRow[] = useMemo(() => {
     const out: FlatDisplayRow[] = [];
-    for (const root of rootRows) {
-      out.push({ kind: 'root', row: root });
-      if (root.kind === 'layer' && root.expanded) {
-        for (const child of root.children) {
+    const pushLayer = (layer: TimelineLayerRow) => {
+      out.push({ kind: 'root', row: layer });
+      if (layer.expanded) {
+        for (const child of layer.children) {
           out.push({ kind: 'child', row: child });
         }
+        for (const nested of layer.nestedLayers) {
+          pushLayer(nested);
+        }
+      }
+    };
+    for (const root of rootRows) {
+      if (root.kind === 'layer') {
+        pushLayer(root);
+      } else {
+        out.push({ kind: 'root', row: root });
       }
     }
     return out;
@@ -696,105 +707,117 @@ export const TimelineShell: React.FC = () => {
           </div>
 
           <div className="cs-timeline__transport">
-            <button
-              type="button"
-              className="cs-tool-btn"
-              aria-label="Jump to start"
-              title="Jump to start"
-              onClick={() => setPlayheadMs(0)}
-            >
-              <SkipBack size={13} />
-            </button>
-            <button
-              type="button"
-              className="cs-tool-btn"
-              aria-label={isScrubPlaying ? 'Pause timeline scrub' : 'Play timeline scrub'}
-              title={isScrubPlaying ? 'Pause (Space)' : 'Play (Space)'}
-              onClick={() => toggleTimelinePlaying()}
-            >
-              {isScrubPlaying ? <Pause size={14} /> : <Play size={14} />}
-            </button>
-            <button
-              type="button"
-              className="cs-tool-btn"
-              aria-label="Jump to end"
-              title="Jump to end"
-              onClick={() => setPlayheadMs(durationMs)}
-            >
-              <SkipForward size={13} />
-            </button>
+            <Tooltip label="Jump to start" placement="top">
+              <button
+                type="button"
+                className="cs-tool-btn"
+                aria-label="Jump to start"
+                onClick={() => setPlayheadMs(0)}
+              >
+                <SkipBack size={13} />
+              </button>
+            </Tooltip>
+            <Tooltip label={isScrubPlaying ? 'Pause' : 'Play'} shortcut="Space" placement="top">
+              <button
+                type="button"
+                className="cs-tool-btn"
+                aria-label={isScrubPlaying ? 'Pause timeline scrub' : 'Play timeline scrub'}
+                onClick={() => toggleTimelinePlaying()}
+              >
+                {isScrubPlaying ? <Pause size={14} /> : <Play size={14} />}
+              </button>
+            </Tooltip>
+            <Tooltip label="Jump to end" placement="top">
+              <button
+                type="button"
+                className="cs-tool-btn"
+                aria-label="Jump to end"
+                onClick={() => setPlayheadMs(durationMs)}
+              >
+                <SkipForward size={13} />
+              </button>
+            </Tooltip>
             <span className="cs-timeline__timecode tabular-nums">
               {formatTimecode(playheadMs)}
             </span>
-            <button
-              type="button"
-              className={`cs-tool-btn ${timelineLoop ? 'cs-tool-btn--active' : ''}`}
-              aria-label="Loop playback"
-              aria-pressed={timelineLoop}
-              title="Loop playback"
-              onClick={() => setTimelineLoop(!timelineLoop)}
-            >
-              <Repeat size={13} />
-            </button>
-            <button
-              type="button"
-              className={`cs-tool-btn cs-timeline__record-btn ${autoKeyframe ? 'cs-timeline__record-btn--active' : ''}`}
-              aria-label={autoKeyframe ? 'Disable auto-keyframe recording' : 'Enable auto-keyframe recording'}
-              aria-pressed={autoKeyframe}
-              disabled={isScrubPlaying}
-              title={
+            <Tooltip label="Loop playback" placement="top">
+              <button
+                type="button"
+                className={`cs-tool-btn ${timelineLoop ? 'cs-tool-btn--active' : ''}`}
+                aria-label="Loop playback"
+                aria-pressed={timelineLoop}
+                onClick={() => setTimelineLoop(!timelineLoop)}
+              >
+                <Repeat size={13} />
+              </button>
+            </Tooltip>
+            <Tooltip
+              label={
                 isScrubPlaying
                   ? 'Pause playback to toggle auto-keyframe'
                   : autoKeyframe
                     ? 'Auto-keyframe: On'
                     : 'Auto-keyframe: Off'
               }
-              onClick={() => setAutoKeyframe(!autoKeyframe)}
+              placement="top"
+              disabled={isScrubPlaying}
             >
-              <svg
-                viewBox="0 0 16 16"
-                width="14"
-                height="14"
-                aria-hidden="true"
-                className="cs-timeline__diamond-icon"
+              <button
+                type="button"
+                className={`cs-tool-btn cs-timeline__record-btn ${autoKeyframe ? 'cs-timeline__record-btn--active' : ''}`}
+                aria-label={autoKeyframe ? 'Disable auto-keyframe recording' : 'Enable auto-keyframe recording'}
+                aria-pressed={autoKeyframe}
+                disabled={isScrubPlaying}
+                onClick={() => setAutoKeyframe(!autoKeyframe)}
               >
-                <path d="M8 2.25L13.75 8L8 13.75L2.25 8Z" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className={`cs-tool-btn ${timelineSnap ? 'cs-tool-btn--active' : ''}`}
-              aria-label="Toggle timeline snapping"
-              aria-pressed={timelineSnap}
-              title={timelineSnap ? 'Snapping ON' : 'Snapping OFF'}
-              onClick={() => setTimelineSnap(!timelineSnap)}
-            >
-              <Magnet size={13} />
-            </button>
-            <button
-              type="button"
-              className="cs-tool-btn"
-              aria-label="Previous keyframe"
-              disabled={prevKeyMs === undefined}
-              title="Previous keyframe"
-              onClick={() => {
-                if (prevKeyMs !== undefined) setPlayheadMs(prevKeyMs);
-              }}
-            >
-              <ChevronLeft size={13} />
-            </button>
-            <button
-              type="button"
-              className="cs-tool-btn"
-              aria-label="Next keyframe"
-              disabled={nextKeyMs === undefined}
-              title="Next keyframe"
-              onClick={() => {
-                if (nextKeyMs !== undefined) setPlayheadMs(nextKeyMs);
-              }}
-            >
-              <ChevronRight size={13} />
-            </button>
+                <svg
+                  viewBox="0 0 16 16"
+                  width="14"
+                  height="14"
+                  aria-hidden="true"
+                  className="cs-timeline__diamond-icon"
+                >
+                  <path d="M8 2.25L13.75 8L8 13.75L2.25 8Z" />
+                </svg>
+              </button>
+            </Tooltip>
+            <Tooltip label={timelineSnap ? 'Snapping ON' : 'Snapping OFF'} placement="top">
+              <button
+                type="button"
+                className={`cs-tool-btn ${timelineSnap ? 'cs-tool-btn--active' : ''}`}
+                aria-label="Toggle timeline snapping"
+                aria-pressed={timelineSnap}
+                onClick={() => setTimelineSnap(!timelineSnap)}
+              >
+                <Magnet size={13} />
+              </button>
+            </Tooltip>
+            <Tooltip label="Previous keyframe" placement="top" disabled={prevKeyMs === undefined}>
+              <button
+                type="button"
+                className="cs-tool-btn"
+                aria-label="Previous keyframe"
+                disabled={prevKeyMs === undefined}
+                onClick={() => {
+                  if (prevKeyMs !== undefined) setPlayheadMs(prevKeyMs);
+                }}
+              >
+                <ChevronLeft size={13} />
+              </button>
+            </Tooltip>
+            <Tooltip label="Next keyframe" placement="top" disabled={nextKeyMs === undefined}>
+              <button
+                type="button"
+                className="cs-tool-btn"
+                aria-label="Next keyframe"
+                disabled={nextKeyMs === undefined}
+                onClick={() => {
+                  if (nextKeyMs !== undefined) setPlayheadMs(nextKeyMs);
+                }}
+              >
+                <ChevronRight size={13} />
+              </button>
+            </Tooltip>
             {selectedKeys.length > 0 && (
               <>
                 {selectedSegment && (
@@ -835,86 +858,93 @@ export const TimelineShell: React.FC = () => {
                     />
                   </>
                 )}
+                <Tooltip label="Copy selected keyframes" shortcut="Cmd/Ctrl + C" placement="top">
+                  <button
+                    type="button"
+                    className="cs-tool-btn"
+                    aria-label="Copy selected keyframes"
+                    onClick={() => setCopiedKeys(copySelectedKeyframes(doc, selectedKeys))}
+                  >
+                    <Copy size={12} />
+                  </button>
+                </Tooltip>
+              </>
+            )}
+            <Tooltip label={deletableInfo.label} shortcut="Delete" placement="top" disabled={!deletableInfo.canDelete}>
+              <button
+                type="button"
+                className="cs-tool-btn cs-tool-btn--danger"
+                aria-label={deletableInfo.label}
+                disabled={!deletableInfo.canDelete}
+                onClick={() => deleteTimelineSelection(doc, useEditorStore.getState(), dispatch)}
+              >
+                <Trash2 size={12} />
+              </button>
+            </Tooltip>
+            {copiedKeys.length > 0 && keyTargetObjectId && (
+              <Tooltip label="Paste keyframes at playhead" shortcut="Cmd/Ctrl + V" placement="top">
                 <button
                   type="button"
                   className="cs-tool-btn"
-                  aria-label="Copy selected keyframes"
-                  title="Copy selected keyframes"
-                  onClick={() => setCopiedKeys(copySelectedKeyframes(doc, selectedKeys))}
+                  aria-label="Paste keyframes at playhead"
+                  onClick={() =>
+                    pasteKeyframesAtPlayhead(
+                      doc,
+                      activeSceneId,
+                      keyTargetObjectId,
+                      playheadMs,
+                      copiedKeys,
+                      dispatch
+                    )
+                  }
                 >
-                  <Copy size={12} />
+                  <ClipboardPaste size={12} />
                 </button>
-              </>
-            )}
-            <button
-              type="button"
-              className="cs-tool-btn cs-tool-btn--danger"
-              aria-label={deletableInfo.label}
-              title={deletableInfo.label}
-              disabled={!deletableInfo.canDelete}
-              onClick={() => deleteTimelineSelection(doc, useEditorStore.getState(), dispatch)}
-            >
-              <Trash2 size={12} />
-            </button>
-            {copiedKeys.length > 0 && keyTargetObjectId && (
-              <button
-                type="button"
-                className="cs-tool-btn"
-                aria-label="Paste keyframes at playhead"
-                title="Paste keyframes at playhead"
-                onClick={() =>
-                  pasteKeyframesAtPlayhead(
-                    doc,
-                    activeSceneId,
-                    keyTargetObjectId,
-                    playheadMs,
-                    copiedKeys,
-                    dispatch
-                  )
-                }
-              >
-                <ClipboardPaste size={12} />
-              </button>
+              </Tooltip>
             )}
           </div>
 
           <div className="cs-timeline__right-tools">
-            <button
-              type="button"
-              className="cs-tool-btn"
-              aria-label="Zoom out timeline"
-              title="Zoom out timeline"
-              onClick={() => updatePreferences({ timelineZoom: Math.max(0.04, pxPerMs - 0.03) })}
-            >
-              <ZoomOut size={14} />
-            </button>
-            <button
-              type="button"
-              className="cs-tool-btn"
-              aria-label="Zoom in timeline"
-              title="Zoom in timeline"
-              onClick={() => updatePreferences({ timelineZoom: Math.min(0.4, pxPerMs + 0.03) })}
-            >
-              <ZoomIn size={14} />
-            </button>
-            <button
-              type="button"
-              className="cs-tool-btn"
-              aria-label="Fit scene to timeline"
-              title="Fit scene to timeline"
-              onClick={fitTimelineToWidth}
-            >
-              <Maximize2 size={13} />
-            </button>
-            <button
-              type="button"
-              className="cs-tool-btn"
-              aria-label={timelineCollapsed ? 'Expand timeline' : 'Collapse timeline'}
-              title={timelineCollapsed ? 'Expand timeline' : 'Collapse timeline'}
-              onClick={toggleTimelineCollapsed}
-            >
-              {timelineCollapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            </button>
+            <Tooltip label="Zoom out timeline" placement="top">
+              <button
+                type="button"
+                className="cs-tool-btn"
+                aria-label="Zoom out timeline"
+                onClick={() => updatePreferences({ timelineZoom: Math.max(0.04, pxPerMs - 0.03) })}
+              >
+                <ZoomOut size={14} />
+              </button>
+            </Tooltip>
+            <Tooltip label="Zoom in timeline" placement="top">
+              <button
+                type="button"
+                className="cs-tool-btn"
+                aria-label="Zoom in timeline"
+                onClick={() => updatePreferences({ timelineZoom: Math.min(0.4, pxPerMs + 0.03) })}
+              >
+                <ZoomIn size={14} />
+              </button>
+            </Tooltip>
+            <Tooltip label="Fit scene to timeline" placement="top">
+              <button
+                type="button"
+                className="cs-tool-btn"
+                aria-label="Fit scene to timeline"
+                onClick={fitTimelineToWidth}
+              >
+                <Maximize2 size={13} />
+              </button>
+            </Tooltip>
+            <Tooltip label={timelineCollapsed ? 'Expand timeline' : 'Collapse timeline'} placement="top">
+              <button
+                type="button"
+                className="cs-tool-btn"
+                aria-label={timelineCollapsed ? 'Expand timeline' : 'Collapse timeline'}
+                onClick={toggleTimelineCollapsed}
+              >
+                {timelineCollapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+            </Tooltip>
           </div>
         </div>
 
@@ -942,12 +972,13 @@ export const TimelineShell: React.FC = () => {
                         !selectedPropertyTrack &&
                         !selectedActionId &&
                         !selectedRuleId;
-                      const hasChildren = layer.children.length > 0;
+                      const hasChildren = layer.children.length > 0 || layer.nestedLayers.length > 0;
                       return (
                         <div
                           key={layer.id}
                           data-layer-object-id={layer.objectId}
                           className={`cs-motion-row-header ${isSel ? 'cs-motion-row-header--selected' : ''}`}
+                          style={layer.depth > 0 ? { paddingInlineStart: `${8 + layer.depth * 14}px` } : undefined}
                           onClick={() => selectObjects([layer.objectId])}
                         >
                           <button

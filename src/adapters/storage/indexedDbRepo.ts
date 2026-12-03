@@ -1,6 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import { createId } from '../../domain/ids';
-import type { BlobId, BlobRef, ProjectDocument, ProjectId, WorkspacePreferences } from '../../domain/models';
+import type { BlobId, BlobRef, CanvasToolbarToolId, ProjectDocument, ProjectId, WorkspacePreferences } from '../../domain/models';
 import {
   RevisionConflictError,
   type BlobRepository,
@@ -161,6 +161,15 @@ export class IndexedDbBlobRepository implements BlobRepository {
 
 const PREFS_KEY = 'canopy_studio_prefs_v1';
 
+export const DEFAULT_CANVAS_TOOLBAR_TOOLS: CanvasToolbarToolId[] = [
+  'duplicate',
+  'group',
+  'ungroup',
+  'flipHorizontal',
+  'flipVertical',
+  'delete',
+];
+
 export const DEFAULT_PREFERENCES: WorkspacePreferences = {
   leftPanelWidth: 320,
   timelineHeight: 260,
@@ -169,6 +178,7 @@ export const DEFAULT_PREFERENCES: WorkspacePreferences = {
   trackHeights: {},
   guidesVisible: true,
   gridVisible: false,
+  canvasToolbarTools: [...DEFAULT_CANVAS_TOOLBAR_TOOLS],
 };
 
 export class LocalStoragePreferencesRepository implements PreferencesRepository {
@@ -180,6 +190,9 @@ export class LocalStoragePreferencesRepository implements PreferencesRepository 
       return {
         ...DEFAULT_PREFERENCES,
         ...parsed,
+        canvasToolbarTools: Array.isArray(parsed.canvasToolbarTools)
+          ? parsed.canvasToolbarTools
+          : [...DEFAULT_CANVAS_TOOLBAR_TOOLS],
       };
     } catch {
       return { ...DEFAULT_PREFERENCES };

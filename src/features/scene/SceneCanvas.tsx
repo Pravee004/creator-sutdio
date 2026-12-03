@@ -1,25 +1,35 @@
 import { SceneSpotlight } from '../../components/render/SceneSpotlight';
 import { ObjectHighlight } from '../../components/render/ObjectHighlight';
 import { MotionPathOverlay } from './MotionPathOverlay';
-import { MotionPathControls } from './MotionPathControls';
+import { CustomizeToolbarPopover } from './CustomizeToolbarPopover';
+import { Tooltip } from '../../components/ui/Tooltip';
+import { DEFAULT_CANVAS_TOOLBAR_TOOLS } from '../../adapters/storage/indexedDbRepo';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowDownToLine,
+  ArrowUpToLine,
   Copy,
+  Eye,
+  EyeOff,
   FlipHorizontal2,
   FlipVertical2,
   Focus,
   Grid,
   Hand,
   Layers,
+  Lock,
   Maximize2,
   Minus,
   MousePointer2,
+  SlidersHorizontal,
   Square,
   Trash2,
   Type,
+  Ungroup,
+  Unlock,
   ZoomIn,
 } from 'lucide-react';
 import { createId } from '../../domain/ids';
@@ -34,6 +44,7 @@ import {
   type TransformPropertyKey,
 } from './panels/propertyKeyframeAdapter';
 import { SceneObjectContent } from '../../components/render/SceneObjectContent';
+import { InlineCanvasTextEditor } from '../../components/render/InlineCanvasTextEditor';
 import { ArtworkSvgNodes } from '../../components/render/ArtworkRenderer';
 import {
   BackgroundBlurBackdrop,
@@ -67,6 +78,11 @@ export const SceneCanvas: React.FC = () => {
   const clearTransientTransforms = useEditorStore((s) => s.clearTransientTransforms);
   const updatePreferences = useEditorStore((s) => s.updatePreferences);
   const cancelCanvasPick = useEditorStore((s) => s.cancelCanvasPick);
+  const editingGroupId = useEditorStore((s) => s.editingGroupId);
+  const setEditingGroupId = useEditorStore((s) => s.setEditingGroupId);
+  const [groupError, setGroupError] = useState<string | null>(null);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const customizeBtnRef = useRef<HTMLButtonElement | null>(null);
 
 
 
@@ -291,6 +307,7 @@ export const SceneCanvas: React.FC = () => {
       return;
     }
 
+    setEditingGroupId(null);
     selectObjects([]);
   };
 
@@ -317,8 +334,34 @@ export const SceneCanvas: React.FC = () => {
     if(obj.kind==='text')setTextEditor(obj.id);
   };
 
-  const handleObjectPointerDown = (obj: SceneObject, e: React.PointerEvent) => {
+  const findParentGroup = (id: ObjectId): Extract<SceneObject, { kind: 'group' }> | undefined =>
+    Object.values(doc.objects).find(
+      (o): o is Extract<SceneObject, { kind: 'group' }> =>
+        Boolean(o && o.kind === 'group' && o.childIds.includes(id))
+    );
+
+  const resolveClickTargetObject = (clicked: SceneObject): SceneObject => {
+    const chain: SceneObject[] = [clicked];
+    let cur: SceneObject = clicked;
+    const seen = new Set<string>([cur.id]);
+    while (true) {
+      const parent = findParentGroup(cur.id);
+      if (!parent || seen.has(parent.id)) break;
+      seen.add(parent.id);
+      chain.push(parent);
+      cur = parent;
+    }
+    if (!editingGroupId) return chain[chain.length - 1]!;
+    const editIdx = chain.findIndex((o) => o.id === editingGroupId);
+    if (editIdx > 0) return chain[editIdx - 1]!;
+    if (editIdx === 0) return chain[0]!;
+    return chain[chain.length - 1]!;
+  };
+
+  const handleObjectPointerDown = (rawObj: SceneObject, e: React.PointerEvent) => {
     e.stopPropagation();
+    setGroupError(null);
+    const obj = resolveClickTargetObject(rawObj);
 
     if (canvasPickRequest?.onPickObject) {
       canvasPickRequest.onPickObject(obj.id);
@@ -344,19 +387,24 @@ export const SceneCanvas: React.FC = () => {
 
     selectObjects(activeIds);
 
-    const clientToParentSpace = (parentEl: Element | null, clientX: number, clientY: number) => {
-      if (parentEl && 'getScreenCTM' in parentEl) {
-        const ctm = (parentEl as SVGGraphicsElement).getScreenCTM();
-        if (ctm) {
-          const pt = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
-          return { x: pt.x, y: pt.y };
-        }
+    const primaryObj = doc.objects[activeIds[0]!] ?? obj;
+    const targetEl =
+      stageRef.current?.querySelector(`[data-object-id="${primaryObj.id}"]`) ?? e.currentTarget;
+    const parentEl = targetEl.parentElement;
+    const parentCtmInv =
+      parentEl && 'getScreenCTM' in parentEl
+        ? (parentEl as unknown as SVGGraphicsElement).getScreenCTM()?.inverse() ?? null
+        : null;
+
+    const clientToParentSpace = (clientX: number, clientY: number) => {
+      if (parentCtmInv) {
+        const pt = new DOMPoint(clientX, clientY).matrixTransform(parentCtmInv);
+        return { x: pt.x, y: pt.y };
       }
       return clientToWorld(clientX, clientY);
     };
 
-    const parentEl = e.currentTarget.parentElement;
-    const startPt = clientToParentSpace(parentEl, e.clientX, e.clientY);
+    const startPt = clientToParentSpace(e.clientX, e.clientY);
     const startTransforms = activeIds
       .map((id) => {
         const base = evaluated[id]?.transform ?? doc.objects[id]?.transform;
@@ -368,7 +416,7 @@ export const SceneCanvas: React.FC = () => {
     let cancelled = false;
 
     const onMove = (ev: PointerEvent) => {
-      const curPt = clientToParentSpace(parentEl, ev.clientX, ev.clientY);
+      const curPt = clientToParentSpace(ev.clientX, ev.clientY);
       let dx = curPt.x - startPt.x;
       let dy = curPt.y - startPt.y;
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
@@ -445,7 +493,7 @@ export const SceneCanvas: React.FC = () => {
             doc,
             activeSceneId,
             commitItems,
-            playheadMs,
+            useEditorStore.getState().playheadMs,
             isAutoKey,
             dispatch,
             'Move objects'
@@ -470,13 +518,14 @@ export const SceneCanvas: React.FC = () => {
     if (obj.editorLocked || (item && doc.tracks[item.trackId]?.editorLocked)) return;
 
     const parentEl: Element | null = e.currentTarget.closest('.cs-canvas-obj')?.parentElement ?? null;
+    const parentCtmInv =
+      parentEl && 'getScreenCTM' in parentEl
+        ? (parentEl as unknown as SVGGraphicsElement).getScreenCTM()?.inverse() ?? null
+        : null;
     const toParent = (clientX: number, clientY: number) => {
-      if (parentEl && 'getScreenCTM' in parentEl) {
-        const ctm = (parentEl as unknown as SVGGraphicsElement).getScreenCTM();
-        if (ctm) {
-          const pt = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
-          return { x: pt.x, y: pt.y };
-        }
+      if (parentCtmInv) {
+        const pt = new DOMPoint(clientX, clientY).matrixTransform(parentCtmInv);
+        return { x: pt.x, y: pt.y };
       }
       return clientToWorld(clientX, clientY);
     };
@@ -488,15 +537,20 @@ export const SceneCanvas: React.FC = () => {
     const hasSizeKeys =
       hasPropertyKeyframes(doc, activeSceneId, obj.id, 'width') ||
       hasPropertyKeyframes(doc, activeSceneId, obj.id, 'height');
-    const mode: 'scale' | 'size' = isCorner
-      ? hasSizeKeys && !hasScaleKeys
-        ? 'size'
-        : e.altKey && !hasScaleKeys
+    const mode: 'scale' | 'size' =
+      obj.kind === 'group'
+        ? hasSizeKeys && !hasScaleKeys
           ? 'size'
           : 'scale'
-      : hasScaleKeys && !hasSizeKeys
-        ? 'scale'
-        : 'size';
+        : isCorner
+          ? hasSizeKeys && !hasScaleKeys
+            ? 'size'
+            : e.altKey && !hasScaleKeys
+              ? 'size'
+              : 'scale'
+          : hasScaleKeys && !hasSizeKeys
+            ? 'scale'
+            : 'size';
 
     const rotRad = (orig.rotationDeg * Math.PI) / 180;
     const cosR = Math.cos(rotRad);
@@ -672,13 +726,14 @@ export const SceneCanvas: React.FC = () => {
     if (obj.editorLocked || (item && doc.tracks[item.trackId]?.editorLocked)) return;
 
     const parentEl: Element | null = e.currentTarget.closest('.cs-canvas-obj')?.parentElement ?? null;
+    const parentCtmInv =
+      parentEl && 'getScreenCTM' in parentEl
+        ? (parentEl as unknown as SVGGraphicsElement).getScreenCTM()?.inverse() ?? null
+        : null;
     const toParent = (clientX: number, clientY: number) => {
-      if (parentEl && 'getScreenCTM' in parentEl) {
-        const ctm = (parentEl as unknown as SVGGraphicsElement).getScreenCTM();
-        if (ctm) {
-          const pt = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
-          return { x: pt.x, y: pt.y };
-        }
+      if (parentCtmInv) {
+        const pt = new DOMPoint(clientX, clientY).matrixTransform(parentCtmInv);
+        return { x: pt.x, y: pt.y };
       }
       return clientToWorld(clientX, clientY);
     };
@@ -799,22 +854,84 @@ export const SceneCanvas: React.FC = () => {
     return (
       <g
         key={obj.id}
+        data-object-id={obj.id}
         transform={transformAttr}
         opacity={ev?.opacity ?? obj.opacity}
         onPointerDown={(e) => handleObjectPointerDown(obj, e)}
-        onDoubleClick={e=>{if(obj.kind==='text' && !obj.editorLocked && !compiled?.visualItems.some(item=>item.objectId===obj.id && doc.tracks[item.trackId]?.editorLocked)){e.stopPropagation();setTextEditor(obj.id);}}}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          const parentGrp = findParentGroup(obj.id);
+          if (parentGrp && editingGroupId !== parentGrp.id) {
+            const topOrNext = resolveClickTargetObject(obj);
+            if (topOrNext.kind === 'group') {
+              setEditingGroupId(topOrNext.id);
+              const directChild =
+                obj.id === topOrNext.id
+                  ? topOrNext.childIds[0]
+                    ? doc.objects[topOrNext.childIds[0]]
+                    : undefined
+                  : obj;
+              if (directChild) selectObjects([directChild.id]);
+              return;
+            }
+          }
+          if (
+            obj.kind === 'text' &&
+            !obj.editorLocked &&
+            !compiled?.visualItems.some(
+              (item) => item.objectId === obj.id && doc.tracks[item.trackId]?.editorLocked
+            )
+          ) {
+            setTextEditor(obj.id);
+          }
+        }}
         className="cs-canvas-obj"
       >
         <ObjectEffectFilterDefs filterId={filterId} effects={resolvedEffects} />
         <BackgroundBlurBackdrop x={x} y={y} width={width} height={height} effects={resolvedEffects} />
-        {obj.kind==='text' && textEditor===obj.id ?
-          <foreignObject x={x} y={y} width={width} height={height} onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}>
-            <textarea className="cs-canvas-text-editor" aria-label="Edit text on canvas" defaultValue={obj.text}
-              ref={el=>{if(el && !el.dataset.ready){el.dataset.ready='true';el.focus();el.select();}}}
-              style={{fontSize:obj.style.fontSize,fontFamily:obj.style.fontFamily,fontWeight:obj.style.fontWeight,textAlign:obj.style.align}}
-              onBlur={e=>{if(!e.target.dataset.cancel && e.target.value!==obj.text)dispatch({type:'updateSceneObject',objectId:obj.id,patch:{text:e.target.value} as Partial<SceneObject>});setTextEditor(null);}}
-              onKeyDown={e=>{if(e.nativeEvent.isComposing)return;if(e.key==='Escape'){e.currentTarget.dataset.cancel='true';e.currentTarget.blur();}else if(e.key==='Enter' && !e.shiftKey){e.preventDefault();e.currentTarget.blur();}}}/>
-          </foreignObject> : <g filter={useFilter ? `url(#${filterId})` : undefined}>{content}</g>}
+        {obj.kind === 'text' && textEditor === obj.id ? (
+          <InlineCanvasTextEditor
+            x={x}
+            y={y}
+            width={width}
+            height={height}
+            initialText={ev?.overrideText ?? obj.text}
+            color={
+              ev?.overrideColor ??
+              (obj.appearance.fills[0]?.paint.kind === 'solid'
+                ? obj.appearance.fills[0].paint.color
+                : '#1E293B')
+            }
+            fontFamily={obj.style.fontFamily}
+            fontSize={obj.style.fontSize}
+            fontWeight={obj.style.fontWeight}
+            italic={obj.style.italic}
+            underline={obj.style.underline}
+            lineHeight={obj.style.lineHeight}
+            letterSpacing={obj.style.letterSpacing}
+            align={obj.style.align}
+            onDraftChange={(text) =>
+              useEditorStore.getState().setInlineTextDraft({ targetId: obj.id, text })
+            }
+            onCommit={(nextText) => {
+              useEditorStore.getState().setInlineTextDraft(null);
+              if (nextText !== obj.text) {
+                dispatch({
+                  type: 'updateSceneObject',
+                  objectId: obj.id,
+                  patch: { text: nextText } as Partial<SceneObject>,
+                });
+              }
+              setTextEditor(null);
+            }}
+            onCancel={() => {
+              useEditorStore.getState().setInlineTextDraft(null);
+              setTextEditor(null);
+            }}
+          />
+        ) : (
+          <g filter={useFilter ? `url(#${filterId})` : undefined}>{content}</g>
+        )}
         {ev?.highlight && <ObjectHighlight effect={ev.highlight} transform={t}/>}
         {isSelected && (
           <g className="cs-selection-box">
@@ -934,22 +1051,45 @@ export const SceneCanvas: React.FC = () => {
   while (dotStep < 12) dotStep *= 2;
   while (dotStep > 48) dotStep /= 2;
 
+  const enabledToolbarTools = preferences.canvasToolbarTools ?? DEFAULT_CANVAS_TOOLBAR_TOOLS;
+  const hasToolbarTool = (id: (typeof enabledToolbarTools)[number]) => enabledToolbarTools.includes(id);
+  const canGroup = selectedObjectIds.length >= 2;
+  const canUngroup = selectedObjectIds.length === 1 && primarySelectedObj?.kind === 'group';
+
+  const moveStackOrder = (direction: 'front' | 'back') => {
+    if (!primarySelectedObj) return;
+    const parentGrp = findParentGroup(primarySelectedObj.id);
+    if (parentGrp) {
+      const rest = parentGrp.childIds.filter((id) => id !== primarySelectedObj.id);
+      const next = direction === 'front' ? [...rest, primarySelectedObj.id] : [primarySelectedObj.id, ...rest];
+      dispatch({ type: 'reorderGroupChildren', groupId: parentGrp.id, childIds: next });
+      return;
+    }
+    const visualItem = compiled?.visualItems.find((it) => it.objectId === primarySelectedObj.id);
+    if (!visualItem) return;
+    const trk = doc.tracks[visualItem.trackId];
+    if (!trk) return;
+    const rest = trk.clipOrder.filter((cid) => cid !== visualItem.clipId);
+    const next = direction === 'front' ? [...rest, visualItem.clipId] : [visualItem.clipId, ...rest];
+    dispatch({ type: 'reorderClip', trackId: trk.id, clipOrder: next });
+  };
+
   return (
     <div className="cs-canvas-area">
       {/* Contextual Canvas Toolbar (40px) */}
       <div className="cs-canvas-toolbar">
         <div className="cs-canvas-toolbar__group">
           {tools.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              className={`cs-tool-btn ${activeToolId === t.id ? 'cs-tool-btn--active' : ''}`}
-              title={t.label}
-              aria-label={t.label}
-              onClick={() => setActiveTool(t.id)}
-            >
-              {t.icon}
-            </button>
+            <Tooltip key={t.id} label={t.label}>
+              <button
+                type="button"
+                className={`cs-tool-btn ${activeToolId === t.id ? 'cs-tool-btn--active' : ''}`}
+                aria-label={t.label}
+                onClick={() => setActiveTool(t.id)}
+              >
+                {t.icon}
+              </button>
+            </Tooltip>
           ))}
           {activeToolId === 'shape' && (
             <select
@@ -966,164 +1106,308 @@ export const SceneCanvas: React.FC = () => {
           )}
         </div>
 
-        {selectedObjectIds.length > 0 && (
-          <div className="cs-canvas-toolbar__group">
+        <div className="cs-canvas-toolbar__group">
+          {selectedObjectIds.length > 0 && (
+            <>
+              {hasToolbarTool('duplicate') && (
+                <Tooltip label="Duplicate" shortcut="Cmd/Ctrl + D">
+                  <button
+                    type="button"
+                    className="cs-tool-btn"
+                    aria-label="Duplicate selected"
+                    onClick={() => dispatch({ type: 'duplicateObjects', objectIds: selectedObjectIds })}
+                  >
+                    <Copy size={14} />
+                  </button>
+                </Tooltip>
+              )}
+              {hasToolbarTool('group') && (
+                <Tooltip label="Group" shortcut="Cmd/Ctrl + G" disabled={!canGroup}>
+                  <button
+                    type="button"
+                    className="cs-tool-btn"
+                    aria-label="Group selected"
+                    disabled={!canGroup}
+                    onClick={() => {
+                      const res = dispatch({
+                        type: 'groupObjects',
+                        sceneId: activeSceneId,
+                        objectIds: selectedObjectIds,
+                      });
+                      if (res.ok && res.changedEntityIds[0]) {
+                        setGroupError(null);
+                        setEditingGroupId(null);
+                        selectObjects([res.changedEntityIds[0] as ObjectId]);
+                      } else if (!res.ok) {
+                        setGroupError(res.diagnostics[0]?.message ?? 'Could not group objects.');
+                      }
+                    }}
+                  >
+                    <Layers size={14} />
+                  </button>
+                </Tooltip>
+              )}
+              {hasToolbarTool('ungroup') && (
+                <Tooltip label="Ungroup" shortcut="Cmd/Ctrl + Shift + G" disabled={!canUngroup}>
+                  <button
+                    type="button"
+                    className="cs-tool-btn"
+                    aria-label="Ungroup selected"
+                    disabled={!canUngroup}
+                    onClick={() => {
+                      if (!primarySelectedObj) return;
+                      const res = dispatch({ type: 'ungroupObject', groupId: primarySelectedObj.id });
+                      if (res.ok) {
+                        setGroupError(null);
+                        setEditingGroupId(null);
+                        selectObjects(res.changedEntityIds.slice(1) as ObjectId[]);
+                      } else {
+                        setGroupError(res.diagnostics[0]?.message ?? 'Cannot ungroup.');
+                      }
+                    }}
+                  >
+                    <Ungroup size={14} />
+                  </button>
+                </Tooltip>
+              )}
+              {groupError && <span className="cs-list-item__meta" role="status">{groupError}</span>}
+              {primarySelectedObj && (
+                <>
+                  {hasToolbarTool('flipHorizontal') && (
+                    <Tooltip label="Flip Horizontal">
+                      <button
+                        type="button"
+                        className="cs-tool-btn"
+                        aria-label="Flip Horizontal"
+                        onClick={() =>
+                          dispatch({
+                            type: 'transformObjects',
+                            objectIds: [primarySelectedObj.id],
+                            transforms: [{ ...primarySelectedObj.transform, flipX: !primarySelectedObj.transform.flipX }],
+                          })
+                        }
+                      >
+                        <FlipHorizontal2 size={14} />
+                      </button>
+                    </Tooltip>
+                  )}
+                  {hasToolbarTool('flipVertical') && (
+                    <Tooltip label="Flip Vertical">
+                      <button
+                        type="button"
+                        className="cs-tool-btn"
+                        aria-label="Flip Vertical"
+                        onClick={() =>
+                          dispatch({
+                            type: 'transformObjects',
+                            objectIds: [primarySelectedObj.id],
+                            transforms: [{ ...primarySelectedObj.transform, flipY: !primarySelectedObj.transform.flipY }],
+                          })
+                        }
+                      >
+                        <FlipVertical2 size={14} />
+                      </button>
+                    </Tooltip>
+                  )}
+                  {hasToolbarTool('alignment') && (
+                    <>
+                      <Tooltip label="Align Left">
+                        <button
+                          type="button"
+                          className="cs-tool-btn"
+                          aria-label="Align Left"
+                          onClick={() =>
+                            dispatch({
+                              type: 'transformObjects',
+                              objectIds: [primarySelectedObj.id],
+                              transforms: [{ ...primarySelectedObj.transform, position: { ...primarySelectedObj.transform.position, x: 48 } }],
+                            })
+                          }
+                        >
+                          <AlignLeft size={14} />
+                        </button>
+                      </Tooltip>
+                      <Tooltip label="Align Center">
+                        <button
+                          type="button"
+                          className="cs-tool-btn"
+                          aria-label="Align Center"
+                          onClick={() =>
+                            dispatch({
+                              type: 'transformObjects',
+                              objectIds: [primarySelectedObj.id],
+                              transforms: [
+                                {
+                                  ...primarySelectedObj.transform,
+                                  position: {
+                                    ...primarySelectedObj.transform.position,
+                                    x: Math.round((canvasW - primarySelectedObj.transform.size.width) / 2),
+                                  },
+                                },
+                              ],
+                            })
+                          }
+                        >
+                          <AlignCenter size={14} />
+                        </button>
+                      </Tooltip>
+                      <Tooltip label="Align Right">
+                        <button
+                          type="button"
+                          className="cs-tool-btn"
+                          aria-label="Align Right"
+                          onClick={() =>
+                            dispatch({
+                              type: 'transformObjects',
+                              objectIds: [primarySelectedObj.id],
+                              transforms: [
+                                {
+                                  ...primarySelectedObj.transform,
+                                  position: {
+                                    ...primarySelectedObj.transform.position,
+                                    x: Math.round(canvasW - primarySelectedObj.transform.size.width - 48),
+                                  },
+                                },
+                              ],
+                            })
+                          }
+                        >
+                          <AlignRight size={14} />
+                        </button>
+                      </Tooltip>
+                    </>
+                  )}
+                  {hasToolbarTool('visibility') && (
+                    <Tooltip label={primarySelectedObj.editorHidden ? 'Show' : 'Hide'}>
+                      <button
+                        type="button"
+                        className={`cs-tool-btn ${primarySelectedObj.editorHidden ? 'cs-tool-btn--active' : ''}`}
+                        aria-label={primarySelectedObj.editorHidden ? 'Show selected' : 'Hide selected'}
+                        onClick={() =>
+                          dispatch({
+                            type: 'updateSceneObject',
+                            objectId: primarySelectedObj.id,
+                            patch: { editorHidden: !primarySelectedObj.editorHidden },
+                          })
+                        }
+                      >
+                        {primarySelectedObj.editorHidden ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </Tooltip>
+                  )}
+                  {hasToolbarTool('lock') && (
+                    <Tooltip label={primarySelectedObj.editorLocked ? 'Unlock' : 'Lock'}>
+                      <button
+                        type="button"
+                        className={`cs-tool-btn ${primarySelectedObj.editorLocked ? 'cs-tool-btn--active' : ''}`}
+                        aria-label={primarySelectedObj.editorLocked ? 'Unlock selected' : 'Lock selected'}
+                        onClick={() =>
+                          dispatch({
+                            type: 'updateSceneObject',
+                            objectId: primarySelectedObj.id,
+                            patch: { editorLocked: !primarySelectedObj.editorLocked },
+                          })
+                        }
+                      >
+                        {primarySelectedObj.editorLocked ? <Lock size={14} /> : <Unlock size={14} />}
+                      </button>
+                    </Tooltip>
+                  )}
+                  {hasToolbarTool('bringToFront') && (
+                    <Tooltip label="Bring to Front">
+                      <button
+                        type="button"
+                        className="cs-tool-btn"
+                        aria-label="Bring to Front"
+                        onClick={() => moveStackOrder('front')}
+                      >
+                        <ArrowUpToLine size={14} />
+                      </button>
+                    </Tooltip>
+                  )}
+                  {hasToolbarTool('sendToBack') && (
+                    <Tooltip label="Send to Back">
+                      <button
+                        type="button"
+                        className="cs-tool-btn"
+                        aria-label="Send to Back"
+                        onClick={() => moveStackOrder('back')}
+                      >
+                        <ArrowDownToLine size={14} />
+                      </button>
+                    </Tooltip>
+                  )}
+                </>
+              )}
+              {hasToolbarTool('delete') && (
+                <Tooltip label="Delete" shortcut="Delete">
+                  <button
+                    type="button"
+                    className="cs-tool-btn cs-tool-btn--danger"
+                    aria-label="Delete selected"
+                    onClick={() => {
+                      const res = dispatch({ type: 'deleteObjects', objectIds: selectedObjectIds });
+                      if (!res.ok) {
+                        if (window.confirm(`${res.diagnostics[0]?.message ?? 'Referenced object'}. Remove references and delete?`)) {
+                          dispatch({ type: 'deleteObjects', objectIds: selectedObjectIds, strategy: 'removeExplicitDependencies' });
+                        }
+                      } else {
+                        setEditingGroupId(null);
+                        selectObjects([]);
+                      }
+                    }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </Tooltip>
+              )}
+              <span className="cs-canvas-toolbar__divider" aria-hidden="true" />
+            </>
+          )}
+          <Tooltip label="Customize toolbar">
             <button
+              ref={customizeBtnRef}
               type="button"
-              className="cs-tool-btn"
-              title="Duplicate"
-              aria-label="Duplicate selected"
-              onClick={() => dispatch({ type: 'duplicateObjects', objectIds: selectedObjectIds })}
+              className={`cs-tool-btn ${customizeOpen ? 'cs-tool-btn--active' : ''}`}
+              aria-label="Customize toolbar"
+              aria-expanded={customizeOpen}
+              onClick={() => setCustomizeOpen((prev) => !prev)}
             >
-              <Copy size={14} />
+              <SlidersHorizontal size={14} />
             </button>
-            {selectedObjectIds.length >= 2 && (
-              <button
-                type="button"
-                className="cs-tool-btn"
-                title="Group"
-                aria-label="Group selected"
-                onClick={() => dispatch({ type: 'groupObjects', sceneId: activeSceneId, objectIds: selectedObjectIds })}
-              >
-                <Layers size={14} />
-              </button>
-            )}
-            {primarySelectedObj && (
-              <>
-                <button
-                  type="button"
-                  className="cs-tool-btn"
-                  title="Flip Horizontal"
-                  aria-label="Flip Horizontal"
-                  onClick={() =>
-                    dispatch({
-                      type: 'transformObjects',
-                      objectIds: [primarySelectedObj.id],
-                      transforms: [{ ...primarySelectedObj.transform, flipX: !primarySelectedObj.transform.flipX }],
-                    })
-                  }
-                >
-                  <FlipHorizontal2 size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="cs-tool-btn"
-                  title="Flip Vertical"
-                  aria-label="Flip Vertical"
-                  onClick={() =>
-                    dispatch({
-                      type: 'transformObjects',
-                      objectIds: [primarySelectedObj.id],
-                      transforms: [{ ...primarySelectedObj.transform, flipY: !primarySelectedObj.transform.flipY }],
-                    })
-                  }
-                >
-                  <FlipVertical2 size={14} />
-                </button>
-                <MotionPathControls object={primarySelectedObj} />
-                <button
-                  type="button"
-                  className="cs-tool-btn"
-                  title="Align Left"
-                  aria-label="Align Left"
-                  onClick={() =>
-                    dispatch({
-                      type: 'transformObjects',
-                      objectIds: [primarySelectedObj.id],
-                      transforms: [{ ...primarySelectedObj.transform, position: { ...primarySelectedObj.transform.position, x: 48 } }],
-                    })
-                  }
-                >
-                  <AlignLeft size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="cs-tool-btn"
-                  title="Align Center"
-                  aria-label="Align Center"
-                  onClick={() =>
-                    dispatch({
-                      type: 'transformObjects',
-                      objectIds: [primarySelectedObj.id],
-                      transforms: [
-                        {
-                          ...primarySelectedObj.transform,
-                          position: {
-                            ...primarySelectedObj.transform.position,
-                            x: Math.round((canvasW - primarySelectedObj.transform.size.width) / 2),
-                          },
-                        },
-                      ],
-                    })
-                  }
-                >
-                  <AlignCenter size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="cs-tool-btn"
-                  title="Align Right"
-                  aria-label="Align Right"
-                  onClick={() =>
-                    dispatch({
-                      type: 'transformObjects',
-                      objectIds: [primarySelectedObj.id],
-                      transforms: [
-                        {
-                          ...primarySelectedObj.transform,
-                          position: {
-                            ...primarySelectedObj.transform.position,
-                            x: Math.round(canvasW - primarySelectedObj.transform.size.width - 48),
-                          },
-                        },
-                      ],
-                    })
-                  }
-                >
-                  <AlignRight size={14} />
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              className="cs-tool-btn cs-tool-btn--danger"
-              title="Delete"
-              aria-label="Delete selected"
-              onClick={() => {
-                const res = dispatch({ type: 'deleteObjects', objectIds: selectedObjectIds });
-                if (!res.ok) {
-                  if (window.confirm(`${res.diagnostics[0]?.message ?? 'Referenced object'}. Remove references and delete?`)) {
-                    dispatch({ type: 'deleteObjects', objectIds: selectedObjectIds, strategy: 'removeExplicitDependencies' });
-                  }
-                } else {
-                  selectObjects([]);
-                }
-              }}
-            >
-              <Trash2 size={14} />
-            </button>
-          </div>
+          </Tooltip>
+        </div>
+
+        {customizeOpen && (
+          <CustomizeToolbarPopover
+            anchorRef={customizeBtnRef}
+            enabledTools={enabledToolbarTools}
+            onChange={(nextTools) => updatePreferences({ canvasToolbarTools: nextTools })}
+            onClose={() => setCustomizeOpen(false)}
+          />
         )}
 
         <div className="cs-canvas-toolbar__group">
-          <button
-            type="button"
-            className={`cs-tool-btn ${preferences.gridVisible ? 'cs-tool-btn--active' : ''}`}
-            title="Toggle Grid"
-            aria-label="Toggle Grid"
-            onClick={() => updatePreferences({ gridVisible: !preferences.gridVisible })}
-          >
-            <Grid size={14} />
-          </button>
-          <button
-            type="button"
-            className="cs-tool-btn"
-            title="Zoom Out"
-            aria-label="Zoom Out"
-            onClick={() => changeZoom(zoom - 0.1)}
-          >
-            <Minus size={14} />
-          </button>
+          <Tooltip label="Toggle Grid">
+            <button
+              type="button"
+              className={`cs-tool-btn ${preferences.gridVisible ? 'cs-tool-btn--active' : ''}`}
+              aria-label="Toggle Grid"
+              onClick={() => updatePreferences({ gridVisible: !preferences.gridVisible })}
+            >
+              <Grid size={14} />
+            </button>
+          </Tooltip>
+          <Tooltip label="Zoom Out">
+            <button
+              type="button"
+              className="cs-tool-btn"
+              aria-label="Zoom Out"
+              onClick={() => changeZoom(zoom - 0.1)}
+            >
+              <Minus size={14} />
+            </button>
+          </Tooltip>
           <input
             type="text"
             className="cs-canvas-toolbar__zoom-input"
@@ -1150,43 +1434,47 @@ export const SceneCanvas: React.FC = () => {
               }
             }}
           />
-          <button
-            type="button"
-            className="cs-tool-btn"
-            title="Zoom In"
-            aria-label="Zoom In"
-            onClick={() => changeZoom(zoom + 0.1)}
-          >
-            <ZoomIn size={14} />
-          </button>
-          <button
-            type="button"
-            className="cs-tool-btn cs-canvas-toolbar__zoom-btn"
-            title="Reset to 100% zoom"
-            aria-label="Reset to 100% zoom"
-            onClick={() => { setFitView(false); setViewport({ zoom: 1, x: 0, y: 0 }); }}
-          >
-            100%
-          </button>
-          <button
-            type="button"
-            className="cs-tool-btn"
-            title="Fit selected object"
-            aria-label="Fit selected object"
-            disabled={selectedObjectIds.length === 0}
-            onClick={fitSelectedToView}
-          >
-            <Focus size={14} />
-          </button>
-          <button
-            type="button"
-            className="cs-tool-btn"
-            title="Fit scene to viewport"
-            aria-label="Fit artboard"
-            onClick={() => { setFitView(true); setViewport({ x: 0, y: 0 }); }}
-          >
-            <Maximize2 size={14} />
-          </button>
+          <Tooltip label="Zoom In">
+            <button
+              type="button"
+              className="cs-tool-btn"
+              aria-label="Zoom In"
+              onClick={() => changeZoom(zoom + 0.1)}
+            >
+              <ZoomIn size={14} />
+            </button>
+          </Tooltip>
+          <Tooltip label="Reset to 100% zoom">
+            <button
+              type="button"
+              className="cs-tool-btn cs-canvas-toolbar__zoom-btn"
+              aria-label="Reset to 100% zoom"
+              onClick={() => { setFitView(false); setViewport({ zoom: 1, x: 0, y: 0 }); }}
+            >
+              100%
+            </button>
+          </Tooltip>
+          <Tooltip label="Fit selected object" disabled={selectedObjectIds.length === 0}>
+            <button
+              type="button"
+              className="cs-tool-btn"
+              aria-label="Fit selected object"
+              disabled={selectedObjectIds.length === 0}
+              onClick={fitSelectedToView}
+            >
+              <Focus size={14} />
+            </button>
+          </Tooltip>
+          <Tooltip label="Fit scene to viewport">
+            <button
+              type="button"
+              className="cs-tool-btn"
+              aria-label="Fit artboard"
+              onClick={() => { setFitView(true); setViewport({ x: 0, y: 0 }); }}
+            >
+              <Maximize2 size={14} />
+            </button>
+          </Tooltip>
         </div>
       </div>
 

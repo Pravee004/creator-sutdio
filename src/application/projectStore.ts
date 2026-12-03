@@ -10,7 +10,9 @@ import type {
   CharacterAsset,
   CharacterPose,
   Clip,
+  ClipId,
   Diagnostic,
+  ObjectId,
   PoseId,
   ProjectDocument,
   SceneObject,
@@ -408,10 +410,18 @@ function executeCommandMutation(
           };
         }
       }
-      for (const oid of cmd.objectIds) {
-        // Remove visual clip
+      const deleteRecursive = (targetId: ObjectId) => {
+        const obj = draft.objects[targetId];
+        if (obj?.kind === 'group') {
+          for (const cid of [...obj.childIds]) deleteRecursive(cid);
+        }
+        for (const parent of Object.values(draft.objects)) {
+          if (parent?.kind === 'group' && parent.childIds.includes(targetId)) {
+            parent.childIds = parent.childIds.filter((id) => id !== targetId);
+          }
+        }
         for (const clip of Object.values(draft.clips)) {
-          if (clip?.kind === 'visual' && clip.objectId === oid) {
+          if (clip?.kind === 'visual' && clip.objectId === targetId) {
             const trk = draft.tracks[clip.trackId];
             if (trk) trk.clipOrder = trk.clipOrder.filter((id) => id !== clip.id);
             delete draft.clips[clip.id];
@@ -419,12 +429,15 @@ function executeCommandMutation(
         }
         if (cmd.strategy === 'removeExplicitDependencies') {
           for (const action of Object.values(draft.actions)) {
-            if (action && action.target.kind === 'object' && action.target.objectId === oid) {
+            if (action && action.target.kind === 'object' && action.target.objectId === targetId) {
               delete draft.actions[action.id];
             }
           }
         }
-        delete draft.objects[oid];
+        delete draft.objects[targetId];
+      };
+      for (const oid of cmd.objectIds) {
+        deleteRecursive(oid);
       }
       return { ok: true, changedIds: [...cmd.objectIds] };
     }
@@ -433,28 +446,90 @@ function executeCommandMutation(
       if (cmd.objectIds.length < 2) {
         return { ok: false, diagnostics: [{ code: 'MIN_TWO_OBJECTS', severity: 'error', message: 'Select at least 2 objects to group' }] };
       }
-      const objs = cmd.objectIds.map((id) => draft.objects[id]).filter((o): o is SceneObject => Boolean(o));
+      const uniqueIds = Array.from(new Set(cmd.objectIds));
+      const objs = uniqueIds.map((id) => draft.objects[id]).filter((o): o is SceneObject => Boolean(o));
       if (objs.length < 2) return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Objects not found' }] };
+
+      // Check if all selected objects share the same parent group (for nested grouping)
+      const parentGroups = objs.map((o) =>
+        Object.values(draft.objects).find((g) => g?.kind === 'group' && g.childIds.includes(o.id))
+      );
+      const sharedParent = parentGroups[0];
+      const allSameParent = parentGroups.every((p) => p?.id === sharedParent?.id);
+      if (!allSameParent) {
+        return { ok: false, diagnostics: [{ code: 'MIXED_HIERARCHY', severity: 'error', message: 'Cannot group objects from different group levels' }] };
+      }
 
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const o of objs) {
-        minX = Math.min(minX, o.transform.position.x);
-        minY = Math.min(minY, o.transform.position.y);
-        maxX = Math.max(maxX, o.transform.position.x + o.transform.size.width);
-        maxY = Math.max(maxY, o.transform.position.y + o.transform.size.height);
+        const sx = Math.abs(o.transform.scale?.x ?? 1);
+        const sy = Math.abs(o.transform.scale?.y ?? 1);
+        const w = o.transform.size.width * sx;
+        const h = o.transform.size.height * sy;
+        const cx = o.transform.position.x + o.transform.size.width / 2;
+        const cy = o.transform.position.y + o.transform.size.height / 2;
+        minX = Math.min(minX, cx - w / 2);
+        minY = Math.min(minY, cy - h / 2);
+        maxX = Math.max(maxX, cx + w / 2);
+        maxY = Math.max(maxY, cy + h / 2);
+      }
+      minX = Math.round(minX);
+      minY = Math.round(minY);
+      maxX = Math.round(maxX);
+      maxY = Math.round(maxY);
+
+      const existingGroupCount = Object.values(draft.objects).filter(
+        (o) => o && o.sceneId === cmd.sceneId && o.kind === 'group'
+      ).length;
+      const groupId = createId<'object'>('grp');
+
+      // Preserve stack order from sharedParent or visual track clipOrder
+      const scene = draft.scenes[cmd.sceneId];
+      let orderedChildIds = objs.map((o) => o.id);
+      let targetTrackId = scene?.trackOrder.find((tid) => draft.tracks[tid]?.kind === 'visual');
+      let insertClipIdx = -1;
+
+      if (sharedParent && sharedParent.kind === 'group') {
+        orderedChildIds = sharedParent.childIds.filter((id) => uniqueIds.includes(id));
+        const firstIdx = sharedParent.childIds.findIndex((id) => uniqueIds.includes(id));
+        const remaining = sharedParent.childIds.filter((id) => !uniqueIds.includes(id));
+        remaining.splice(Math.max(0, firstIdx), 0, groupId);
+        sharedParent.childIds = remaining;
+      } else {
+        // Order by existing visual clipOrder and remember top-most clip position
+        const clipOrderIds: ObjectId[] = [];
+        for (const tid of scene?.trackOrder ?? []) {
+          const trk = draft.tracks[tid];
+          if (!trk || trk.kind !== 'visual') continue;
+          for (let i = 0; i < trk.clipOrder.length; i++) {
+            const clip = draft.clips[trk.clipOrder[i]!];
+            if (clip?.kind === 'visual' && uniqueIds.includes(clip.objectId)) {
+              clipOrderIds.push(clip.objectId);
+              targetTrackId = tid;
+              insertClipIdx = i;
+            }
+          }
+        }
+        if (clipOrderIds.length === uniqueIds.length) {
+          orderedChildIds = clipOrderIds;
+        }
       }
 
-      const groupId = createId<'object'>('grp');
       // Convert children positions to group-local
       for (const o of objs) {
         o.transform.position.x -= minX;
         o.transform.position.y -= minY;
-        // Remove child visual clips (grouped children inherit root lifetime)
-        for (const clip of Object.values(draft.clips)) {
-          if (clip?.kind === 'visual' && clip.objectId === o.id) {
-            const trk = draft.tracks[clip.trackId];
-            if (trk) trk.clipOrder = trk.clipOrder.filter((cid) => cid !== clip.id);
-            delete draft.clips[clip.id];
+        if (!sharedParent) {
+          for (const clip of Object.values(draft.clips)) {
+            if (clip?.kind === 'visual' && clip.objectId === o.id) {
+              const trk = draft.tracks[clip.trackId];
+              if (trk) {
+                const idx = trk.clipOrder.indexOf(clip.id);
+                if (idx >= 0 && idx < insertClipIdx) insertClipIdx = Math.max(0, insertClipIdx - 1);
+                trk.clipOrder = trk.clipOrder.filter((cid) => cid !== clip.id);
+              }
+              delete draft.clips[clip.id];
+            }
           }
         }
       }
@@ -462,9 +537,9 @@ function executeCommandMutation(
       draft.objects[groupId] = {
         id: groupId,
         sceneId: cmd.sceneId,
-        name: cmd.name?.trim() || 'Group',
+        name: cmd.name?.trim() || `Group ${existingGroupCount + 1}`,
         kind: 'group',
-        childIds: objs.map((o) => o.id),
+        childIds: orderedChildIds,
         transform: {
           position: { x: minX, y: minY },
           size: { width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) },
@@ -479,20 +554,24 @@ function executeCommandMutation(
         initiallyVisible: true,
       };
 
-      const scene = draft.scenes[cmd.sceneId];
-      const vTrackId = scene?.trackOrder.find((tid) => draft.tracks[tid]?.kind === 'visual');
-      if (vTrackId && draft.tracks[vTrackId]) {
+      if (!sharedParent && targetTrackId && draft.tracks[targetTrackId]) {
         const clipId = createId<'clip'>('clip');
         draft.clips[clipId] = {
           id: clipId,
-          trackId: vTrackId,
+          trackId: targetTrackId,
           kind: 'visual',
           objectId: groupId,
           range: { startMs: 0, endMs: scene?.duration.mode === 'fixed' ? scene.duration.endMs : 5000 },
+          indefinite: true,
         };
-        draft.tracks[vTrackId]!.clipOrder.push(clipId);
+        const order = draft.tracks[targetTrackId]!.clipOrder;
+        if (insertClipIdx >= 0 && insertClipIdx <= order.length) {
+          order.splice(insertClipIdx, 0, clipId);
+        } else {
+          order.push(clipId);
+        }
       }
-      return { ok: true, changedIds: [groupId, ...cmd.objectIds] };
+      return { ok: true, changedIds: [groupId, ...orderedChildIds] };
     }
 
     case 'ungroupObject': {
@@ -500,27 +579,110 @@ function executeCommandMutation(
       if (!grp || grp.kind !== 'group') {
         return { ok: false, diagnostics: [{ code: 'NOT_A_GROUP', severity: 'error', message: 'Selected object is not a group' }] };
       }
+      const grpActions = Object.values(draft.actions).filter(
+        (a) =>
+          a &&
+          a.target.kind === 'object' &&
+          a.target.objectId === grp.id &&
+          (a.channelTracks.some((c) => c.keyframes.length > 0) || !a.name.startsWith('Property:'))
+      );
+      if (grpActions.length > 0) {
+        return {
+          ok: false,
+          diagnostics: [
+            {
+              code: 'GROUP_HAS_ANIMATIONS',
+              severity: 'error',
+              message: 'Remove group-level animations or keyframes before ungrouping so animations are not discarded.',
+            },
+          ],
+        };
+      }
+
+      const parentGroup = Object.values(draft.objects).find(
+        (o) => o?.kind === 'group' && o.childIds.includes(grp.id)
+      );
       const grpClip = Object.values(draft.clips).find((c) => c?.kind === 'visual' && c.objectId === grp.id);
       const range = grpClip ? { ...grpClip.range } : { startMs: 0, endMs: 5000 };
+      const indefinite = grpClip?.kind === 'visual' ? (grpClip.indefinite ?? true) : true;
       const trackId = grpClip?.trackId ?? draft.scenes[grp.sceneId]?.trackOrder.find((tid) => draft.tracks[tid]?.kind === 'visual');
 
+      const gcx = grp.transform.size.width / 2;
+      const gcy = grp.transform.size.height / 2;
+      const gsX = (grp.transform.flipX ? -1 : 1) * (grp.transform.scale?.x ?? 1);
+      const gsY = (grp.transform.flipY ? -1 : 1) * (grp.transform.scale?.y ?? 1);
+      const rad = (grp.transform.rotationDeg * Math.PI) / 180;
+      const cosR = Math.cos(rad);
+      const sinR = Math.sin(rad);
+
+      const newClipIds: ClipId[] = [];
       for (const childId of grp.childIds) {
         const child = draft.objects[childId];
         if (!child) continue;
-        child.transform.position.x += grp.transform.position.x;
-        child.transform.position.y += grp.transform.position.y;
-        if (trackId && draft.tracks[trackId]) {
+        const lcx = child.transform.position.x + child.transform.size.width / 2;
+        const lcy = child.transform.position.y + child.transform.size.height / 2;
+        const dx = (lcx - gcx) * gsX;
+        const dy = (lcy - gcy) * gsY;
+        const rx = dx * cosR - dy * sinR;
+        const ry = dx * sinR + dy * cosR;
+        const worldCx = grp.transform.position.x + gcx + rx;
+        const worldCy = grp.transform.position.y + gcy + ry;
+
+        child.transform.position.x = Math.round(worldCx - child.transform.size.width / 2);
+        child.transform.position.y = Math.round(worldCy - child.transform.size.height / 2);
+        child.transform.rotationDeg = Math.round((child.transform.rotationDeg + grp.transform.rotationDeg) * 100) / 100;
+        const nextSx = (child.transform.scale?.x ?? 1) * (grp.transform.scale?.x ?? 1);
+        const nextSy = (child.transform.scale?.y ?? 1) * (grp.transform.scale?.y ?? 1);
+        if (nextSx !== 1 || nextSy !== 1 || child.transform.scale) {
+          child.transform.scale = {
+            x: Math.round(nextSx * 1000) / 1000,
+            y: Math.round(nextSy * 1000) / 1000,
+          };
+        }
+        if (grp.transform.flipX) child.transform.flipX = !child.transform.flipX;
+        if (grp.transform.flipY) child.transform.flipY = !child.transform.flipY;
+        child.opacity = Math.max(0, Math.min(1, child.opacity * grp.opacity));
+
+        if (!parentGroup && trackId && draft.tracks[trackId]) {
           const cid = createId<'clip'>('clip');
-          draft.clips[cid] = { id: cid, trackId, kind: 'visual', objectId: childId, range: { ...range } };
-          draft.tracks[trackId]!.clipOrder.push(cid);
+          draft.clips[cid] = {
+            id: cid,
+            trackId,
+            kind: 'visual',
+            objectId: childId,
+            range: { ...range },
+            ...(indefinite ? { indefinite: true } : {}),
+          };
+          newClipIds.push(cid);
         }
       }
-      if (grpClip && draft.tracks[grpClip.trackId]) {
-        draft.tracks[grpClip.trackId]!.clipOrder = draft.tracks[grpClip.trackId]!.clipOrder.filter((id) => id !== grpClip.id);
+
+      if (parentGroup && parentGroup.kind === 'group') {
+        const idx = parentGroup.childIds.indexOf(grp.id);
+        parentGroup.childIds.splice(idx, 1, ...grp.childIds);
+      } else if (grpClip && draft.tracks[grpClip.trackId]) {
+        const order = draft.tracks[grpClip.trackId]!.clipOrder;
+        const idx = order.indexOf(grpClip.id);
+        if (idx >= 0) {
+          order.splice(idx, 1, ...newClipIds);
+        } else {
+          order.push(...newClipIds);
+        }
         delete draft.clips[grpClip.id];
+      } else if (trackId && draft.tracks[trackId]) {
+        draft.tracks[trackId]!.clipOrder.push(...newClipIds);
       }
       delete draft.objects[grp.id];
       return { ok: true, changedIds: [cmd.groupId, ...grp.childIds] };
+    }
+
+    case 'reorderGroupChildren': {
+      const grp = draft.objects[cmd.groupId];
+      if (!grp || grp.kind !== 'group') {
+        return { ok: false, diagnostics: [{ code: 'NOT_A_GROUP', severity: 'error', message: 'Selected object is not a group' }] };
+      }
+      grp.childIds = [...cmd.childIds];
+      return { ok: true, changedIds: [cmd.groupId] };
     }
 
     case 'reorderClip': {

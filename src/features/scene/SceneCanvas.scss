@@ -60,11 +60,110 @@
     }
   }
 
+  &__divider {
+    inline-size: 1px;
+    block-size: 16px;
+    background: var(--cs-border);
+    margin-inline: 2px;
+  }
+
   &__zoom-btn {
     inline-size: auto;
     padding-inline: 6px;
     font-size: var(--cs-text-meta);
     font-variant-numeric: tabular-nums;
+  }
+}
+
+.cs-customize-toolbar {
+  position: fixed;
+  z-index: 9500;
+  inline-size: 236px;
+  background: var(--cs-bg-elevated);
+  border: 1px solid var(--cs-border);
+  border-radius: var(--cs-radius-md);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  color: var(--cs-text);
+  overflow: hidden;
+
+  &__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    border-block-end: 1px solid var(--cs-border);
+  }
+
+  &__title {
+    font-size: var(--cs-text-label);
+    font-weight: 600;
+  }
+
+  &__count {
+    font-size: var(--cs-text-meta);
+    color: var(--cs-text-secondary);
+  }
+
+  &__list {
+    display: flex;
+    flex-direction: column;
+    max-block-size: 280px;
+    overflow-y: auto;
+    padding: 4px;
+  }
+
+  &__item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: var(--cs-radius-sm);
+    font-size: var(--cs-text-control);
+    cursor: pointer;
+    user-select: none;
+
+    &:hover {
+      background: var(--cs-bg-item-hover);
+    }
+
+    input[type='checkbox'] {
+      accent-color: var(--cs-accent);
+      cursor: pointer;
+    }
+  }
+
+  &__icon {
+    display: inline-flex;
+    color: var(--cs-text-secondary);
+  }
+
+  &__label {
+    flex: 1;
+  }
+
+  &__footer {
+    padding: 6px 8px;
+    border-block-start: 1px solid var(--cs-border);
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  &__reset {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border: 1px solid var(--cs-border);
+    border-radius: var(--cs-radius-sm);
+    background: transparent;
+    color: var(--cs-text-secondary);
+    font-size: var(--cs-text-meta);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--cs-bg-item-hover);
+      color: var(--cs-text);
+    }
   }
 }
 
@@ -163,4 +262,3 @@
 }
 
 .cs-motion-path { pointer-events:none; fill:none; stroke:var(--cs-accent); stroke-dasharray:5 3; stroke-width:1.75; vector-effect:non-scaling-stroke; }
-.cs-canvas-text-editor { display:block; width:100%; height:100%; resize:none; border:1px solid var(--cs-accent); background:var(--cs-bg-input); color:var(--cs-text); margin:0; padding:0; }

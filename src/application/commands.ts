@@ -56,6 +56,7 @@ export type EditorCommand =
   | { type: 'deleteObjects'; objectIds: ObjectId[]; strategy?: 'rejectIfReferenced' | 'removeExplicitDependencies' }
   | { type: 'groupObjects'; sceneId: SceneId; objectIds: ObjectId[]; name?: string }
   | { type: 'ungroupObject'; groupId: ObjectId }
+  | { type: 'reorderGroupChildren'; groupId: ObjectId; childIds: ObjectId[] }
   | { type: 'reorderClip'; trackId: TrackId; clipOrder: ClipId[] }
   | { type: 'moveClip'; clipId: ClipId; startMs: Ms; targetTrackId?: TrackId }
   | { type: 'trimClip'; clipId: ClipId; range: TimeRange; indefinite?: boolean }

@@ -59,6 +59,12 @@ export interface ArtworkSvgNodesProps {
   artwork: ArtworkDocument;
   onSelectNode?: (nodeId: ArtworkNode['id'], e: React.MouseEvent) => void;
   selectedNodeIds?: string[];
+  editingNodeId?: string;
+  onDoubleClickNode?: (nodeId: ArtworkNode['id'], e: React.MouseEvent) => void;
+  renderEditingTextNode?: (
+    node: Extract<ArtworkNode, { kind: 'text' }>,
+    bounds: { x: number; y: number; width: number; height: number; color: string }
+  ) => React.ReactNode;
   opacity?: number;
 }
 
@@ -66,6 +72,9 @@ export const ArtworkSvgNodes: React.FC<ArtworkSvgNodesProps> = ({
   artwork,
   onSelectNode,
   selectedNodeIds = [],
+  editingNodeId,
+  onDoubleClickNode,
+  renderEditingTextNode,
   opacity = 1,
 }) => {
   const instanceId = React.useId();
@@ -248,35 +257,42 @@ export const ArtworkSvgNodes: React.FC<ArtworkSvgNodesProps> = ({
         );
       }
     } else if (node.kind === 'text') {
-      shapeEl = (
-        <text
-          x={cx}
-          y={cy}
-          textAnchor="middle"
-          dominantBaseline="central"
-          fontFamily={node.style.fontFamily}
-          fontSize={node.style.fontSize}
-          fontWeight={node.style.fontWeight}
-          fill={fill}
-        >
-          {node.text.split('\n').map((line, index, lines) => (
-            <tspan
-              key={index}
-              x={cx}
-              dy={
-                index
-                  ? node.style.fontSize * node.style.lineHeight
-                  : (-(lines.length - 1) *
-                      node.style.fontSize *
-                      node.style.lineHeight) /
-                    2
-              }
-            >
-              {line || '\u00a0'}
-            </tspan>
-          ))}
-        </text>
-      );
+      if (editingNodeId === node.id && renderEditingTextNode) {
+        shapeEl = renderEditingTextNode(node, { x, y, width, height, color: fill });
+      } else {
+        shapeEl = (
+          <text
+            x={cx}
+            y={cy}
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontFamily={node.style.fontFamily}
+            fontSize={node.style.fontSize}
+            fontWeight={node.style.fontWeight}
+            fontStyle={node.style.italic ? 'italic' : 'normal'}
+            textDecoration={node.style.underline ? 'underline' : undefined}
+            letterSpacing={node.style.letterSpacing || undefined}
+            fill={fill}
+          >
+            {node.text.split('\n').map((line, index, lines) => (
+              <tspan
+                key={index}
+                x={cx}
+                dy={
+                  index
+                    ? node.style.fontSize * node.style.lineHeight
+                    : (-(lines.length - 1) *
+                        node.style.fontSize *
+                        node.style.lineHeight) /
+                      2
+                }
+              >
+                {line || '\u00a0'}
+              </tspan>
+            ))}
+          </text>
+        );
+      }
     }
 
     return (
@@ -286,6 +302,7 @@ export const ArtworkSvgNodes: React.FC<ArtworkSvgNodesProps> = ({
         opacity={node.appearance.opacity * depthOpacity}
         strokeOpacity={strokeEntry?.paint.opacity}
         onMouseDown={handleMouseDown}
+        onDoubleClick={onDoubleClickNode ? (e) => onDoubleClickNode(node.id, e) : undefined}
       >
         {((fillEntry?.paint.kind && fillEntry.paint.kind !== 'solid') ||
           (strokeEntry?.paint.kind && strokeEntry.paint.kind !== 'solid')) && (

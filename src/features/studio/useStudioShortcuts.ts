@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useProjectStore } from '../../application/projectStore';
 import { useEditorStore } from '../../application/editorStore';
 import { useDesignDraftStore } from '../../application/designDraftStore';
+import type { ObjectId } from '../../domain/models';
 import { getEffectiveSceneDuration } from '../../engines/timeline';
 import { deleteTimelineSelection } from '../scene/timeline/timelineDelete';
 
@@ -66,10 +67,48 @@ export function useStudioShortcuts(options?: { onSave?: () => void }): void {
           onSave?.();
           return;
         }
+        if (lower === 'g' && !isDesign && doc && editor.activeSceneId) {
+          e.preventDefault();
+          const projectStore = useProjectStore.getState();
+          if (e.shiftKey) {
+            if (editor.selectedObjectIds.length === 1) {
+              const target = doc.objects[editor.selectedObjectIds[0]!];
+              if (target?.kind === 'group') {
+                const res = projectStore.dispatch({ type: 'ungroupObject', groupId: target.id });
+                if (res.ok) {
+                  editor.setEditingGroupId(null);
+                  editor.selectObjects(res.changedEntityIds.slice(1) as ObjectId[]);
+                }
+              }
+            }
+          } else if (editor.selectedObjectIds.length >= 2) {
+            const res = projectStore.dispatch({
+              type: 'groupObjects',
+              sceneId: editor.activeSceneId,
+              objectIds: editor.selectedObjectIds,
+            });
+            if (res.ok && res.changedEntityIds[0]) {
+              editor.setEditingGroupId(null);
+              editor.selectObjects([res.changedEntityIds[0] as ObjectId]);
+            }
+          }
+          return;
+        }
         return;
       }
 
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === 'Escape' && !isDesign && editor.editingGroupId) {
+        e.preventDefault();
+        const grpId = editor.editingGroupId;
+        const parentOfGrp = doc
+          ? Object.values(doc.objects).find((o) => o?.kind === 'group' && o.childIds.includes(grpId))
+          : undefined;
+        editor.setEditingGroupId(parentOfGrp?.id ?? null);
+        editor.selectObjects([grpId]);
+        return;
+      }
 
       // Global Spacebar playback toggle in Scene mode
       if (!isDesign && (e.code === 'Space' || e.key === ' ')) {

@@ -33,6 +33,7 @@ import {
   type DesignToolId,
 } from '../../application/designDraftStore';
 import { ArtworkSvgNodes, ArtworkThumbnail } from '../../components/render/ArtworkRenderer';
+import { InlineCanvasTextEditor } from '../../components/render/InlineCanvasTextEditor';
 import { PropertySection } from '../../components/ui/PropertySection';
 import { NumericScrubInput } from '../../components/ui/NumericScrubInput';
 import { ColorPicker } from '../../components/ui/ColorPicker';
@@ -62,6 +63,8 @@ export const DesignWorkspace: React.FC = () => {
   const stageRef = useRef<HTMLDivElement>(null);
   const [fitScale, setFitScale] = useState(1);
   const [dragPreview, setDragPreview] = useState<{ id: ArtworkNode['id']; position: Point } | null>(null);
+  const [editingTextNodeId, setEditingTextNodeId] = useState<string | null>(null);
+  const inlineTextDraft = useEditorStore((s) => s.inlineTextDraft);
   const width = draft.artwork?.artboard.width;
   const height = draft.artwork?.artboard.height;
   useLayoutEffect(() => {
@@ -477,8 +480,23 @@ export const DesignWorkspace: React.FC = () => {
                   </div>
                   {selectedNode.kind === 'text' && <>
                     <label className="cs-role-field">Text
-                      <textarea key={selectedNode.id + selectedNode.text} aria-label="Artwork text" className="cs-design-panel__text" defaultValue={selectedNode.text}
-                        onBlur={e => { const text=e.target.value; if(text!==selectedNode.text) draft.mutateArtwork(a=>({...a,nodes:{...a.nodes,[selectedNode.id]:{...selectedNode,text}}})); }}/>
+                      <textarea
+                        key={selectedNode.id + selectedNode.text}
+                        aria-label="Artwork text"
+                        className="cs-design-panel__text"
+                        value={
+                          inlineTextDraft && inlineTextDraft.targetId === selectedNode.id
+                            ? inlineTextDraft.text
+                            : selectedNode.text
+                        }
+                        onChange={(e) => {
+                          const text = e.target.value;
+                          draft.mutateArtwork((a) => ({
+                            ...a,
+                            nodes: { ...a.nodes, [selectedNode.id]: { ...selectedNode, text } },
+                          }));
+                        }}
+                      />
                     </label>
                     <NumericScrubInput label="Font size" unit="px" min={1} value={selectedNode.style.fontSize}
                       onChange={fontSize=>draft.mutateArtwork(a=>({...a,nodes:{...a.nodes,[selectedNode.id]:{...selectedNode,style:{...selectedNode.style,fontSize}}}}))}/>
@@ -665,7 +683,50 @@ export const DesignWorkspace: React.FC = () => {
               <ArtworkSvgNodes
                 artwork={displayedArt}
                 selectedNodeIds={draft.selectedNodeIds}
+                editingNodeId={editingTextNodeId ?? undefined}
                 onSelectNode={['select','node','eyedropper','eraser'].includes(draft.activeTool) ? handleNodeSelect : undefined}
+                onDoubleClickNode={(nodeId, e) => {
+                  const targetNode = displayedArt.nodes[nodeId];
+                  if (targetNode?.kind === 'text' && !targetNode.locked) {
+                    e.stopPropagation();
+                    setEditingTextNodeId(nodeId);
+                  }
+                }}
+                renderEditingTextNode={(node, bounds) => (
+                  <InlineCanvasTextEditor
+                    x={bounds.x}
+                    y={bounds.y}
+                    width={bounds.width}
+                    height={bounds.height}
+                    initialText={node.text}
+                    color={bounds.color}
+                    fontFamily={node.style.fontFamily}
+                    fontSize={node.style.fontSize}
+                    fontWeight={node.style.fontWeight}
+                    italic={node.style.italic}
+                    underline={node.style.underline}
+                    lineHeight={node.style.lineHeight}
+                    letterSpacing={node.style.letterSpacing}
+                    align={node.style.align}
+                    onDraftChange={(text) =>
+                      useEditorStore.getState().setInlineTextDraft({ targetId: node.id, text })
+                    }
+                    onCommit={(nextText) => {
+                      useEditorStore.getState().setInlineTextDraft(null);
+                      if (nextText !== node.text) {
+                        draft.mutateArtwork((a) => ({
+                          ...a,
+                          nodes: { ...a.nodes, [node.id]: { ...node, text: nextText } },
+                        }));
+                      }
+                      setEditingTextNodeId(null);
+                    }}
+                    onCancel={() => {
+                      useEditorStore.getState().setInlineTextDraft(null);
+                      setEditingTextNodeId(null);
+                    }}
+                  />
+                )}
               />
               {draft.activeTool === 'node' && selectedNode?.kind === 'shape' && !selectedNode.locked &&
                 <PathHandles key={selectedNode.id} node={pathPreview??selectedNode} preview={setPathPreview}

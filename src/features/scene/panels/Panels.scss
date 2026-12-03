@@ -128,6 +128,26 @@
     align-items: center;
     gap: 2px;
   }
+
+  &__chevron {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 16px;
+    block-size: 16px;
+    padding: 0;
+    border: none;
+    border-radius: var(--cs-radius-sm);
+    background: transparent;
+    color: var(--cs-text-secondary);
+    cursor: pointer;
+    flex-shrink: 0;
+
+    &:hover {
+      background: var(--cs-bg-item-hover);
+      color: var(--cs-text);
+    }
+  }
 }
 
 .cs-asset-card {

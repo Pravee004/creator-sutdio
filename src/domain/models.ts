@@ -1189,6 +1189,19 @@ export interface Diagnostic {
   repairHint?: string;
 }
 
+export type CanvasToolbarToolId =
+  | 'duplicate'
+  | 'group'
+  | 'ungroup'
+  | 'flipHorizontal'
+  | 'flipVertical'
+  | 'delete'
+  | 'alignment'
+  | 'visibility'
+  | 'lock'
+  | 'bringToFront'
+  | 'sendToBack';
+
 export interface WorkspacePreferences {
   leftPanelWidth: number;
   timelineHeight: number;
@@ -1197,4 +1210,5 @@ export interface WorkspacePreferences {
   trackHeights: Partial<Record<TrackId, number>>;
   guidesVisible: boolean;
   gridVisible: boolean;
+  canvasToolbarTools: CanvasToolbarToolId[];
 }
