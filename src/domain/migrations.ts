@@ -1,5 +1,17 @@
-import { CURRENT_SCHEMA_VERSION, type Diagnostic, type ProjectDocument } from './models';
+import { CURRENT_SCHEMA_VERSION, type Diagnostic, type ProjectDocument, type TapClickConfig, type TapMode } from './models';
 import { validateProjectDocument } from './schemas';
+
+export function inferTapModeFromLegacy(config: TapClickConfig): TapMode {
+  if (config.tapMode) return config.tapMode;
+  if (config.purpose === 'trigger') return 'trigger';
+  if (config.purpose === 'explore') return 'explore';
+  if (config.purpose === 'reveal') return 'reveal';
+  if (config.purpose === 'sequence' || config.validation.kind === 'sequence') return 'tapInOrder';
+  if (config.selection.mode === 'multiple' || (config.validation.kind === 'correctObjects' && config.validation.match === 'all')) {
+    return 'selectMultiple';
+  }
+  return 'selectOne';
+}
 
 export interface MigrationResult {
   ok: boolean;
@@ -55,6 +67,30 @@ export function migrateProjectDocument(raw: unknown): MigrationResult {
     candidate.variables = candidate.variables ?? {};
     candidate.lists = candidate.lists ?? {};
     candidate.timers = candidate.timers ?? {};
+  }
+
+  // Idempotent normalization of legacy tapClick activities without losing data
+  for (const act of Object.values(candidate.activities)) {
+    if (!act || act.kind !== 'tapClick') continue;
+    const cfg = act.config;
+    if (!cfg.tapMode) {
+      cfg.tapMode = inferTapModeFromLegacy(cfg);
+    }
+    if (!cfg.endPolicy) {
+      cfg.endPolicy = act.activation === 'blocking' ? 'untilCompleted' : 'fixed';
+    }
+    if (!cfg.onCompletion) {
+      cfg.onCompletion = 'resume';
+    }
+    if (cfg.tapMode === 'explore' && cfg.repeatVisits === undefined) {
+      cfg.repeatVisits = true;
+    }
+    if (cfg.tapMode === 'reveal' && cfg.repeatVisits === undefined) {
+      cfg.repeatVisits = false;
+    }
+    if (cfg.tapMode === 'tapInOrder' && !cfg.retryPolicy) {
+      cfg.retryPolicy = 'keepProgress';
+    }
   }
 
   const diagnostics = validateProjectDocument(candidate);

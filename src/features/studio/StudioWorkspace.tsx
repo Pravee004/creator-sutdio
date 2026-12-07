@@ -16,6 +16,7 @@ import {
   Sliders,
   Sparkles,
   Undo2,
+  Volume2,
 } from 'lucide-react';
 import type { Activity, ProjectId, SceneId } from '../../domain/models';
 import { migrateProjectDocument } from '../../domain/migrations';
@@ -31,6 +32,7 @@ import { SceneCanvas } from '../scene/SceneCanvas';
 import { ScenesPanel } from '../scene/panels/ScenesPanel';
 import { LayersPanel } from '../scene/panels/LayersPanel';
 import { AssetsPanel } from '../scene/panels/AssetsPanel';
+import { AudioPanel } from '../scene/panels/AudioPanel';
 import { ActivitiesPanel } from '../scene/panels/ActivitiesPanel';
 import { DataPanel } from '../scene/panels/DataPanel';
 import { PropertiesPanel } from '../scene/panels/PropertiesPanel';
@@ -55,6 +57,7 @@ const RAIL_ITEMS: { key: ScenePanelKey; label: string; icon: React.ReactNode }[]
   { key: 'scenes', label: 'Scenes', icon: <Film size={18} /> },
   { key: 'layers', label: 'Layers', icon: <Layers size={18} /> },
   { key: 'assets', label: 'Assets', icon: <FolderKanban size={18} /> },
+  { key: 'audio', label: 'Audio', icon: <Volume2 size={18} /> },
   { key: 'activities', label: 'Activities', icon: <Sparkles size={18} /> },
   { key: 'data', label: 'Data', icon: <Database size={18} /> },
   { key: 'properties', label: 'Props', icon: <Sliders size={18} /> },
@@ -434,6 +437,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 {leftPanel === 'scenes' && <ScenesPanel />}
                 {leftPanel === 'layers' && <LayersPanel />}
                 {leftPanel === 'assets' && <AssetsPanel blobRepo={blobRepo} />}
+                {leftPanel === 'audio' && <AudioPanel blobRepo={blobRepo} />}
                 {leftPanel === 'activities' && <ActivitiesPanel />}
                 {leftPanel === 'data' && <DataPanel />}
                 {leftPanel === 'properties' && (

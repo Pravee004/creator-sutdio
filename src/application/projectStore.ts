@@ -288,6 +288,10 @@ function executeCommandMutation(
     case 'addSceneObject': {
       const scene = draft.scenes[cmd.sceneId];
       if (!scene) return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Scene not found' }] };
+      draft.objects[cmd.object.id] = cmd.object;
+      if (cmd.skipClip) {
+        return { ok: true, changedIds: [cmd.object.id] };
+      }
       const targetTrackId =
         cmd.trackId ?? scene.trackOrder.find((tid) => draft.tracks[tid]?.kind === 'visual');
       if (!targetTrackId || !draft.tracks[targetTrackId]) {
@@ -298,7 +302,6 @@ function executeCommandMutation(
         startMs: 0,
         endMs: 5000,
       };
-      draft.objects[cmd.object.id] = cmd.object;
       const clipId = createId<'clip'>('clip');
       draft.clips[clipId] = {
         id: clipId,
@@ -322,7 +325,7 @@ function executeCommandMutation(
     case 'removeObjectEffect': {
       const obj = draft.objects[cmd.objectId];
       if (!obj) return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Object not found' }] };
-      if (obj.kind === 'shape' || obj.kind === 'text' || obj.kind === 'dataDisplay') {
+      if (obj.kind === 'shape' || obj.kind === 'text' || obj.kind === 'button' || obj.kind === 'dataDisplay') {
         obj.appearance.effects = obj.appearance.effects.filter((e) => e.id !== cmd.effectId);
       } else if (obj.appearanceOverride?.effects) {
         obj.appearanceOverride.effects = obj.appearanceOverride.effects.filter((e) => e.id !== cmd.effectId);
@@ -826,6 +829,41 @@ function executeCommandMutation(
       asset.name = trimmed;
       asset.updatedAt = now;
       return { ok: true, changedIds: [cmd.assetId] };
+    }
+
+    case 'replaceAudioAsset': {
+      const asset = draft.assets[cmd.assetId];
+      if (!asset || asset.kind !== 'audio') {
+        return { ok: false, diagnostics: [{ code: 'NOT_FOUND', severity: 'error', message: 'Audio asset not found' }] };
+      }
+      const prevDuration = asset.durationMs;
+      const nextDuration = Math.max(1, Math.round(cmd.durationMs));
+      if (cmd.name !== undefined && cmd.name.trim()) {
+        asset.name = cmd.name.trim();
+      }
+      asset.source = cmd.source;
+      asset.durationMs = nextDuration;
+      if (cmd.sampleRate !== undefined) asset.sampleRate = cmd.sampleRate;
+      if (cmd.channels !== undefined) asset.channels = cmd.channels;
+      if (cmd.generation !== undefined) asset.generation = cmd.generation;
+      asset.updatedAt = now;
+
+      const changedIds: string[] = [cmd.assetId];
+      for (const clip of Object.values(draft.clips)) {
+        if (!clip || clip.kind !== 'audio' || clip.assetId !== cmd.assetId) continue;
+        const rate = clip.settings.playbackRate || 1;
+        const wasUntrimmedEnd = Math.abs(clip.settings.sourceRange.endMs - prevDuration) <= 20;
+        const nextStart = Math.min(clip.settings.sourceRange.startMs, Math.max(0, nextDuration - 1));
+        const nextEnd = wasUntrimmedEnd
+          ? nextDuration
+          : Math.min(nextDuration, Math.max(nextStart + 1, clip.settings.sourceRange.endMs));
+        clip.settings.sourceRange = { startMs: nextStart, endMs: nextEnd };
+        if (!clip.settings.loop) {
+          clip.range.endMs = clip.range.startMs + Math.max(1, Math.round((nextEnd - nextStart) / rate));
+        }
+        changedIds.push(clip.id);
+      }
+      return { ok: true, changedIds };
     }
 
     case 'setAssetRole': {

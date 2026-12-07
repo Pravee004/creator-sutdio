@@ -3,13 +3,14 @@ import { ObjectHighlight } from '../../components/render/ObjectHighlight';
 import { DrawingSurface } from './DrawingSurface';
 import { useTimelineAudioSync } from './useTimelineAudioSync';
 import { sharedAudioEngine } from '../../adapters/audio/webAudioAdapter';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Bug, Pause, Play, RotateCcw } from 'lucide-react';
 import type { Activity, ObjectId, ProjectDocument, SceneId, SceneObject, VariableId } from '../../domain/models';
 import { LessonRuntimeController } from '../../engines/playback';
 import { evaluateSceneBackdropPose } from '../../engines/actions';
 import { compileScene } from '../../engines/timeline';
 import { SceneObjectContent } from '../../components/render/SceneObjectContent';
+import { MediaRepository } from '../../components/render/useMediaSource';
 import {
   BackgroundBlurBackdrop,
   ObjectEffectFilterDefs,
@@ -39,9 +40,43 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   onlyScene,
   showDiagnosticsToggle = false,
 }) => {
+  const mediaRepo = useContext(MediaRepository);
   const controller = useMemo(
-    () => new LessonRuntimeController(project, { mode, startSceneId, testActivityId, onlyScene }),
-    [project, mode, startSceneId, testActivityId, onlyScene]
+    () =>
+      new LessonRuntimeController(project, {
+        mode,
+        startSceneId,
+        testActivityId,
+        onlyScene,
+        onAudioAction: (action) => {
+          if (action.category !== 'audio') return;
+          if (action.spec.type === 'stopSound') {
+            if (action.spec.channel) {
+              sharedAudioEngine.stopChannel(action.spec.channel);
+            } else {
+              sharedAudioEngine.stopChannelsByPrefix('event-audio:');
+            }
+            return;
+          }
+          if (action.spec.type === 'playSound' || action.spec.type === 'playVoice') {
+            const asset = project.assets[action.spec.assetId];
+            if (!asset || asset.kind !== 'audio' || !mediaRepo) return;
+            const channel = action.spec.channel || `event-audio:${asset.id}`;
+            const vol = Math.max(0, Math.min(2, action.spec.gain ?? 1));
+            const loop = Boolean(action.spec.loop);
+            void (async () => {
+              await sharedAudioEngine.unlock();
+              const blob = await mediaRepo.get(asset.source.blobId);
+              if (!blob) return;
+              await sharedAudioEngine.playBlob(channel, asset.source.blobId, blob, {
+                gainValue: vol,
+                loop,
+              });
+            })();
+          }
+        },
+      }),
+    [project, mode, startSceneId, testActivityId, onlyScene, mediaRepo]
   );
 
   const [, setTick] = useState(0);
@@ -63,7 +98,10 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
       rafRef.current = requestAnimationFrame(loop);
     };
     rafRef.current = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafRef.current);
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      sharedAudioEngine.stopChannelsByPrefix('event-audio:');
+    };
   }, [controller]);
 
   const session = controller.session;
@@ -152,12 +190,30 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
           node.addEventListener('pointerup',up,{once:true});
           node.addEventListener('pointercancel',cancel,{once:true});
         }}
-        onClick={tap}
+        onClick={(e) => {
+          e.stopPropagation();
+          tap();
+        }}
       >
         <ObjectEffectFilterDefs filterId={filterId} effects={resolvedEffects} />
         <BackgroundBlurBackdrop x={x} y={y} width={width} height={height} effects={resolvedEffects} />
         <g filter={useFilter ? `url(#${filterId})` : undefined}>
-          <SceneObjectContent doc={project} obj={obj} ev={fill ? {...ev,overrideColor:fill} : ev} transform={t} session={session} />
+          {obj.kind === 'group' ? (
+            <g transform={`translate(${x} ${y})`}>
+              {obj.childIds.map((cid) => {
+                const child = project.objects[cid];
+                return child ? renderObject(child) : null;
+              })}
+            </g>
+          ) : (
+            <SceneObjectContent
+              doc={project}
+              obj={obj}
+              ev={fill ? { ...ev, overrideColor: fill } : ev}
+              transform={t}
+              session={session}
+            />
+          )}
         </g>
         {ev.highlight && <ObjectHighlight effect={ev.highlight} transform={t}/>}
       </g>

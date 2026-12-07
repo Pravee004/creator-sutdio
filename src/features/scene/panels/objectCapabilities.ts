@@ -59,10 +59,11 @@ export function resolveObjectCapabilities(
       ? doc.assets[single.assetId]
       : undefined;
   const isPoseCapable = Boolean(
-    ownerAsset &&
+    (ownerAsset &&
       (ownerAsset.kind === 'character' ||
         ownerAsset.kind === 'artwork' ||
-        ownerAsset.kind === 'image')
+        ownerAsset.kind === 'image')) ||
+      single?.kind === 'button'
   );
 
   return {

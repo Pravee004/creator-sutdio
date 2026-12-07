@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Mic, MoreHorizontal, Music, Play, Plus, Square, Upload } from 'lucide-react';
 import { createId, nowIso } from '../../../domain/ids';
 import type { Asset, AudioAsset, SceneObject } from '../../../domain/models';
+import { resetButtonStyleConfig } from '../../../domain/buttonStyles';
 import type { BlobRepository } from '../../../ports/storage';
 import { useProjectStore } from '../../../application/projectStore';
 import { useEditorStore } from '../../../application/editorStore';
@@ -67,7 +68,7 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ blobRepo }) => {
   if (!doc || !activeSceneId) return null;
 
   const assets = Object.values(doc.assets).filter((a): a is Asset => {
-    if (!a) return false;
+    if (!a || a.origin === 'generated') return false;
     if (query && !a.name.toLowerCase().includes(query.toLowerCase())) return false;
     if (category === 'library') return a.origin === 'uploaded';
     if (category === 'character') return a.kind === 'character' || (a.kind === 'image' && a.role === 'character');
@@ -239,6 +240,33 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ blobRepo }) => {
             initiallyVisible: true,
           };
 
+    dispatch({ type: 'addSceneObject', sceneId: activeSceneId, object: obj });
+    selectObjects([objId]);
+  };
+
+  const handleInsertButton = () => {
+    const objId = createId<'object'>('obj');
+    const obj: SceneObject = {
+      id: objId,
+      sceneId: activeSceneId,
+      kind: 'button',
+      name: 'Button',
+      button: resetButtonStyleConfig({ label: 'Play', styleId: 'kids-rounded' }),
+      appearance: { fills: [], strokes: [], effects: [] },
+      transform: {
+        position: { x: 800, y: 400 },
+        size: { width: 320, height: 96 },
+        scale: { x: 1, y: 1 },
+        rotationDeg: 0,
+        flipX: false,
+        flipY: false,
+        anchor: { x: 0.5, y: 0.5 },
+      },
+      opacity: 1,
+      editorLocked: false,
+      editorHidden: false,
+      initiallyVisible: true,
+    };
     dispatch({ type: 'addSceneObject', sceneId: activeSceneId, object: obj });
     selectObjects([objId]);
   };
@@ -506,6 +534,27 @@ export const AssetsPanel: React.FC<AssetsPanelProps> = ({ blobRepo }) => {
       {statusMsg && <div className="cs-list-item__meta">{statusMsg}</div>}
 
       <div className="cs-panel-content__grid">
+        {(category === 'all' || category === 'object') &&
+          (!query.trim() || 'button play ui interactive'.includes(query.trim().toLowerCase())) && (
+            <div className="cs-asset-card-wrap">
+              <button
+                type="button"
+                className="cs-asset-card"
+                onClick={handleInsertButton}
+              >
+                <div className="cs-asset-card__thumb">
+                  <svg width="88" height="32" viewBox="0 0 88 32" aria-hidden="true">
+                    <rect x="2" y="2" width="84" height="28" rx="9" fill="#6C5CE7" stroke="#4B3CC4" strokeWidth="2" />
+                    <text x="44" y="16" textAnchor="middle" dominantBaseline="central" fill="#FFFFFF" fontSize="11" fontWeight="700">
+                      Play
+                    </text>
+                  </svg>
+                </div>
+                <span className="cs-asset-card__name">Button</span>
+                <span className="cs-asset-card__meta">object · dynamic</span>
+              </button>
+            </div>
+          )}
         {assets.map((asset) => {
           const art =
             asset.kind === 'character'

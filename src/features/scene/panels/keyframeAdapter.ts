@@ -2,6 +2,7 @@ import { createId } from '../../../domain/ids';
 import type {
   Action,
   AnimationChannel,
+  ButtonStyleId,
   Keyframe,
   Ms,
   PoseId,
@@ -10,6 +11,7 @@ import type {
   SceneObject,
 } from '../../../domain/models';
 import { evaluateSceneVisualState, numericChannelValue } from '../../../engines/actions';
+import { isButtonStyleId } from '../../../domain/buttonStyles';
 import { getObjectClip, getObjectLocalActions } from '../../../engines/timeline';
 import type { KeyframeState } from '../../../components/ui/KeyframeButton';
 import type { EditorCommand } from '../../../application/commands';
@@ -347,6 +349,11 @@ function resolveSafePoseId(
   obj: SceneObject,
   candidate?: PoseId
 ): PoseId | undefined {
+  if (obj.kind === 'button') {
+    const candidateStr = candidate as string | undefined;
+    if (isButtonStyleId(candidateStr)) return candidateStr as unknown as PoseId;
+    return obj.button.styleId as unknown as PoseId;
+  }
   if (obj.kind !== 'character' && obj.kind !== 'artwork' && obj.kind !== 'image') return undefined;
   const ownerAsset = doc.assets[obj.assetId];
   const defaultPoseId =
@@ -370,7 +377,7 @@ export function getPoseKeyframeContext(
   obj: SceneObject,
   playheadMs: Ms
 ): PoseKeyframeContext {
-  if (obj.kind !== 'character' && obj.kind !== 'artwork' && obj.kind !== 'image') {
+  if (obj.kind !== 'character' && obj.kind !== 'artwork' && obj.kind !== 'image' && obj.kind !== 'button') {
     return {
       state: 'unavailable',
       tooltip: 'Pose keyframes are only supported on pose-capable objects',
@@ -385,7 +392,10 @@ export function getPoseKeyframeContext(
   const inClipBounds = playheadMs >= clipStart && playheadMs <= clipEnd;
 
   const evaluated = evaluateSceneVisualState(doc, sceneId, playheadMs)[obj.id];
-  const evaluatedPoseId = resolveSafePoseId(doc, obj, evaluated?.poseId);
+  const evaluatedPoseId =
+    obj.kind === 'button'
+      ? ((evaluated?.overrideButtonStyleId ?? obj.button.styleId) as unknown as PoseId)
+      : resolveSafePoseId(doc, obj, evaluated?.poseId);
 
   const action = findPoseAction(doc, sceneId, obj.id);
   const origin =
@@ -445,7 +455,7 @@ export function togglePoseKeyframe(
   playheadMs: Ms,
   dispatch: (cmd: EditorCommand, label?: string) => void
 ): void {
-  if (obj.kind !== 'character' && obj.kind !== 'artwork' && obj.kind !== 'image') return;
+  if (obj.kind !== 'character' && obj.kind !== 'artwork' && obj.kind !== 'image' && obj.kind !== 'button') return;
   const ctx = getPoseKeyframeContext(doc, sceneId, obj, playheadMs);
   if (!ctx.inClipBounds || !ctx.evaluatedPoseId) return;
 
@@ -567,7 +577,7 @@ export function commitPoseSelection(
   dispatch: (cmd: EditorCommand, label?: string) => void,
   autoKeyframe = false
 ): void {
-  if (obj.kind !== 'character' && obj.kind !== 'artwork' && obj.kind !== 'image') return;
+  if (obj.kind !== 'character' && obj.kind !== 'artwork' && obj.kind !== 'image' && obj.kind !== 'button') return;
   const ctx = getPoseKeyframeContext(doc, sceneId, obj, playheadMs);
 
   if (ctx.state === 'active' && ctx.action && ctx.channel) {
@@ -662,7 +672,10 @@ export function commitPoseSelection(
     {
       type: 'updateSceneObject',
       objectId: obj.id,
-      patch: { poseOverrideId: poseId } as Partial<SceneObject>,
+      patch:
+        obj.kind === 'button'
+          ? ({ button: { ...obj.button, styleId: poseId as unknown as ButtonStyleId } } as Partial<SceneObject>)
+          : ({ poseOverrideId: poseId } as Partial<SceneObject>),
     },
     'Change pose'
   );

@@ -184,6 +184,19 @@
   font-size: var(--cs-text-control);
 }
 
+.cs-canvas-stage--picking {
+  cursor: crosshair;
+
+  .cs-canvas-obj {
+    cursor: crosshair;
+
+    &:hover {
+      outline: 2px solid var(--cs-accent);
+      outline-offset: 2px;
+    }
+  }
+}
+
 .cs-canvas-stage {
   flex: 1;
   min-inline-size: 0;

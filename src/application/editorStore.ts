@@ -4,6 +4,7 @@ import type {
   ActivityId,
   ClipId,
   Easing,
+  InteractionStateKey,
   KeyframeId,
   Ms,
   ObjectId,
@@ -34,6 +35,7 @@ export type ScenePanelKey =
   | 'scenes'
   | 'layers'
   | 'assets'
+  | 'audio'
   | 'activities'
   | 'data'
   | 'properties'
@@ -60,7 +62,7 @@ export interface EditorSessionState {
   selectedActionId: ActionId | null;
   selectedPropertyTrack: { ownerId: ObjectId; property: string } | null;
   selectedRuleId: RuleId | null;
-  selectedInteractionState: 'before' | 'correct' | 'incorrect' | 'hint' | 'completed';
+  selectedInteractionState: InteractionStateKey;
   activeToolId: SceneToolId;
   activeShapeKind: 'rectangle' | 'ellipse' | 'polygon' | 'star';
   leftPanel: ScenePanelKey;

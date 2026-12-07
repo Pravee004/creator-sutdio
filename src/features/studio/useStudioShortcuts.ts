@@ -5,6 +5,11 @@ import { useDesignDraftStore } from '../../application/designDraftStore';
 import type { ObjectId } from '../../domain/models';
 import { getEffectiveSceneDuration } from '../../engines/timeline';
 import { deleteTimelineSelection } from '../scene/timeline/timelineDelete';
+import {
+  studioClipboard,
+  pasteClipboardToScene,
+  duplicateObjectsInScene,
+} from '../../application/clipboardService';
 
 const TEXT_OR_NATIVE_SPACE_SELECTOR = [
   'input',
@@ -65,6 +70,32 @@ export function useStudioShortcuts(options?: { onSave?: () => void }): void {
         if (lower === 's') {
           e.preventDefault();
           onSave?.();
+          return;
+        }
+        if (lower === 'c' && !isDesign && doc && editor.activeSceneId && editor.selectedKeys.length === 0 && editor.selectedObjectIds.length > 0) {
+          const selText = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+          if (!selText) {
+            e.preventDefault();
+            studioClipboard.copyObjects(doc, editor.activeSceneId, editor.selectedObjectIds);
+            return;
+          }
+        }
+        if (lower === 'v' && !isDesign && doc && editor.activeSceneId && editor.selectedKeys.length === 0 && studioClipboard.hasContent()) {
+          e.preventDefault();
+          const res = pasteClipboardToScene(doc, editor.activeSceneId, useProjectStore.getState().dispatch);
+          if (res.ok && res.pastedRootIds.length > 0) {
+            editor.setEditingGroupId(null);
+            editor.selectObjects(res.pastedRootIds);
+          }
+          return;
+        }
+        if (lower === 'd' && !isDesign && doc && editor.activeSceneId && editor.selectedObjectIds.length > 0) {
+          e.preventDefault();
+          const res = duplicateObjectsInScene(doc, editor.activeSceneId, editor.selectedObjectIds, useProjectStore.getState().dispatch);
+          if (res.ok && res.pastedRootIds.length > 0) {
+            editor.setEditingGroupId(null);
+            editor.selectObjects(res.pastedRootIds);
+          }
           return;
         }
         if (lower === 'g' && !isDesign && doc && editor.activeSceneId) {

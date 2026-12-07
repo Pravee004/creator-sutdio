@@ -232,7 +232,7 @@ export function pasteKeyframesAtPlayhead(
     if (item.property.startsWith('effect:')) {
       const effId = item.property.slice('effect:'.length);
       const hasEffect =
-        (obj.kind === 'shape' || obj.kind === 'text' || obj.kind === 'dataDisplay'
+        (obj.kind === 'shape' || obj.kind === 'text' || obj.kind === 'button' || obj.kind === 'dataDisplay'
           ? obj.appearance.effects
           : obj.appearanceOverride?.effects ?? []
         ).some((e) => e.id === effId);

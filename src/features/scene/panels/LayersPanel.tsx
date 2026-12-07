@@ -28,6 +28,8 @@ export const LayersPanel: React.FC = () => {
   const selectedObjectIds = useEditorStore((s) => s.selectedObjectIds);
   const selectObjects = useEditorStore((s) => s.selectObjects);
   const selectActivity = useEditorStore((s) => s.selectActivity);
+  const canvasPickRequest = useEditorStore((s) => s.canvasPickRequest);
+  const cancelCanvasPick = useEditorStore((s) => s.cancelCanvasPick);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<ObjectId>>(() => new Set());
 
   if (!doc || !activeSceneId || !doc.scenes[activeSceneId]) return null;
@@ -87,9 +89,23 @@ export const LayersPanel: React.FC = () => {
           style={depth > 0 ? { paddingInlineStart: `${8 + depth * 16}px` } : undefined}
           role="button"
           tabIndex={0}
-          onClick={(e) => selectObjects([obj.id], e.shiftKey)}
+          onClick={(e) => {
+            if (canvasPickRequest?.onPickObject) {
+              canvasPickRequest.onPickObject(obj.id);
+              cancelCanvasPick();
+              return;
+            }
+            selectObjects([obj.id], e.shiftKey);
+          }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') selectObjects([obj.id], e.shiftKey);
+            if (e.key === 'Enter' || e.key === ' ') {
+              if (canvasPickRequest?.onPickObject) {
+                canvasPickRequest.onPickObject(obj.id);
+                cancelCanvasPick();
+                return;
+              }
+              selectObjects([obj.id], e.shiftKey);
+            }
           }}
         >
           <div className="cs-list-item__main">

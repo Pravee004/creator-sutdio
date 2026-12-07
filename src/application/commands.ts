@@ -7,7 +7,9 @@ import type {
   ArtworkDocument,
   Asset,
   AssetId,
+  AudioAsset,
   Background,
+  BlobRef,
   CharacterAnimation,
   CharacterPose,
   Clip,
@@ -48,7 +50,7 @@ export type EditorCommand =
   | { type: 'addTrack'; sceneId: SceneId; kind: Track['kind']; name?: string }
   | { type: 'updateTrack'; trackId: TrackId; patch: Partial<Pick<Track, 'name' | 'enabled' | 'editorLocked' | 'editorHidden' | 'audio'>> }
   | { type: 'deleteTrack'; trackId: TrackId }
-  | { type: 'addSceneObject'; sceneId: SceneId; trackId?: TrackId; object: SceneObject; range?: TimeRange }
+  | { type: 'addSceneObject'; sceneId: SceneId; trackId?: TrackId; object: SceneObject; range?: TimeRange; skipClip?: boolean }
   | { type: 'updateSceneObject'; objectId: ObjectId; patch: Partial<SceneObject> }
   | { type: 'removeObjectEffect'; objectId: ObjectId; effectId: string }
   | { type: 'transformObjects'; objectIds: ObjectId[]; transforms: Transform[] }
@@ -65,6 +67,16 @@ export type EditorCommand =
   | { type: 'splitAudioClip'; clipId: ClipId; splitAtMs: Ms }
   | { type: 'deleteClip'; clipId: ClipId }
   | { type: 'addAsset'; asset: Asset; artwork?: ArtworkDocument; poses?: CharacterPose[]; animations?: CharacterAnimation[] }
+  | {
+      type: 'replaceAudioAsset';
+      assetId: AssetId;
+      name?: string;
+      source: BlobRef;
+      durationMs: Ms;
+      sampleRate?: number;
+      channels?: number;
+      generation?: AudioAsset['generation'];
+    }
   | { type: 'renameAsset'; assetId: AssetId; name: string }
   | { type: 'setAssetRole'; assetId: AssetId; role: 'object' | 'character' | 'background' }
   | { type: 'duplicateAsset'; assetId: AssetId }

@@ -75,6 +75,11 @@ import {
 } from './propertyKeyframeAdapter';
 import { PoseSequenceEditor } from './PoseSequenceEditor';
 import { resolveObjectCapabilities } from './objectCapabilities';
+import {
+  BUTTON_STYLE_PRESETS,
+  resetButtonStyleConfig,
+  resolveButtonVisualStyle,
+} from '../../../domain/buttonStyles';
 import { MediaRepository } from '../../../components/render/useMediaSource';
 import { PoseThumbnail } from '../../../components/render/PoseThumbnail';
 import { getAssetPoses, isPoseCapableAsset, uploadPoseFilesToAsset } from './poseUpload';
@@ -2106,6 +2111,210 @@ export const ObjectInspector: React.FC<ObjectInspectorProps> = ({
             )}
         </PropertySection>
       )}
+
+      {/* 9b. Button Style Poses & Properties */}
+      {primary.kind === 'button' && !caps.isMulti && (() => {
+        const btn = primary.button;
+        const btnPoseCtx = getPoseKeyframeContext(doc, sceneId, primary, playheadMs);
+        const btnStyle = resolveButtonVisualStyle(
+          btn,
+          btnPoseCtx.evaluatedPoseId as unknown as typeof btn.styleId | undefined
+        );
+        const updateBtn = (patch: Partial<typeof btn>) => {
+          dispatch(
+            {
+              type: 'updateSceneObject',
+              objectId: primary.id,
+              patch: { button: { ...btn, ...patch } } as Partial<SceneObject>,
+            },
+            'Update button'
+          );
+        };
+        return (
+          <>
+            <PropertySection
+              title="Button Style Poses"
+              headerActions={
+                <div className="property-field__header-actions">
+                  <button
+                    type="button"
+                    className="cs-icon-btn"
+                    title="Reset Style"
+                    aria-label="Reset Style"
+                    onClick={() => updateBtn(resetButtonStyleConfig(btn, btn.styleId))}
+                  >
+                    <RotateCcw size={13} />
+                  </button>
+                  <KeyframeButton
+                    label="Button style pose"
+                    state={btnPoseCtx.state}
+                    tooltip={btnPoseCtx.tooltip}
+                    onClick={() =>
+                      togglePoseKeyframe(doc, sceneId, primary, playheadMs, dispatch)
+                    }
+                  />
+                </div>
+              }
+            >
+              <div className="cs-pose-grid">
+                {BUTTON_STYLE_PRESETS.map((preset) => {
+                  const isActive = btnStyle.styleId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`cs-pose-card ${isActive ? 'cs-pose-card--active' : ''}`}
+                      aria-pressed={isActive}
+                      onClick={() => {
+                        if (btnPoseCtx.state === 'active' || btnPoseCtx.state === 'track') {
+                          commitPoseSelection(
+                            doc,
+                            sceneId,
+                            primary,
+                            playheadMs,
+                            preset.id as unknown as PoseId,
+                            dispatch,
+                            true
+                          );
+                        } else {
+                          updateBtn(resetButtonStyleConfig(btn, preset.id));
+                        }
+                      }}
+                    >
+                      <svg width="64" height="24" viewBox="0 0 64 24" aria-hidden="true">
+                        <rect
+                          x="2"
+                          y="2"
+                          width="60"
+                          height="20"
+                          rx={Math.min(preset.cornerRadius, 10)}
+                          fill={preset.fill}
+                          stroke={preset.stroke}
+                          strokeWidth={Math.min(preset.strokeWidth, 2)}
+                        />
+                        <text
+                          x="32"
+                          y="12"
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fill={preset.textColor}
+                          fontSize="8"
+                          fontWeight={preset.fontWeight}
+                        >
+                          {preset.name.split(' ')[0]}
+                        </text>
+                      </svg>
+                      <span className="cs-pose-card__name">{preset.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </PropertySection>
+
+            <PropertySection title="Button">
+              <div className="cs-prop-row">
+                <label className="cs-prop-row__label" htmlFor="cs-btn-label">Label</label>
+                <input
+                  id="cs-btn-label"
+                  type="text"
+                  className="cs-input"
+                  value={btn.label}
+                  onChange={(e) => updateBtn({ label: e.target.value })}
+                />
+              </div>
+              <ColorPicker
+                label="Fill"
+                value={btnStyle.fill}
+                onChange={(fill) => updateBtn({ fill })}
+              />
+              {btnStyle.gradientTo && (
+                <ColorPicker
+                  label="Gradient To"
+                  value={btnStyle.gradientTo}
+                  onChange={(gradientTo) => updateBtn({ gradientTo })}
+                />
+              )}
+              <ColorPicker
+                label="Stroke"
+                value={btnStyle.stroke === 'transparent' ? '#000000' : btnStyle.stroke}
+                onChange={(stroke) => updateBtn({ stroke })}
+              />
+              <NumericScrubInput
+                label="Stroke W"
+                value={btnStyle.strokeWidth}
+                min={0}
+                max={20}
+                step={1}
+                onChange={(strokeWidth) => updateBtn({ strokeWidth })}
+              />
+              <ColorPicker
+                label="Text Color"
+                value={btnStyle.textColor}
+                onChange={(textColor) => updateBtn({ textColor })}
+              />
+              <NumericScrubInput
+                label="Font Size"
+                value={btnStyle.fontSize}
+                min={8}
+                max={140}
+                step={1}
+                onChange={(fontSize) => updateBtn({ fontSize })}
+              />
+              <div className="cs-prop-row">
+                <label className="cs-prop-row__label" htmlFor="cs-btn-weight">Weight</label>
+                <select
+                  id="cs-btn-weight"
+                  className="cs-select"
+                  value={btnStyle.fontWeight}
+                  onChange={(e) => updateBtn({ fontWeight: Number(e.target.value) })}
+                >
+                  <option value={400}>Regular (400)</option>
+                  <option value={500}>Medium (500)</option>
+                  <option value={600}>SemiBold (600)</option>
+                  <option value={700}>Bold (700)</option>
+                  <option value={800}>ExtraBold (800)</option>
+                </select>
+              </div>
+              <NumericScrubInput
+                label="Radius"
+                value={btnStyle.cornerRadius}
+                min={0}
+                max={999}
+                step={1}
+                onChange={(cornerRadius) => updateBtn({ cornerRadius })}
+              />
+              <div className="cs-prop-row">
+                <span className="cs-prop-row__label">Shadow</span>
+                <SegmentedControl
+                  ariaLabel="Button shadow"
+                  value={btnStyle.shadowEnabled ? 'on' : 'off'}
+                  options={[
+                    { value: 'on', label: 'On' },
+                    { value: 'off', label: 'Off' },
+                  ]}
+                  onChange={(v) => updateBtn({ shadowEnabled: v === 'on' })}
+                />
+              </div>
+              <NumericScrubInput
+                label="Pad X"
+                value={btnStyle.paddingX}
+                min={0}
+                max={120}
+                step={1}
+                onChange={(paddingX) => updateBtn({ paddingX })}
+              />
+              <NumericScrubInput
+                label="Pad Y"
+                value={btnStyle.paddingY}
+                min={0}
+                max={120}
+                step={1}
+                onChange={(paddingY) => updateBtn({ paddingY })}
+              />
+            </PropertySection>
+          </>
+        );
+      })()}
 
       {/* 10. Pose */}
       {caps.pose && isPoseCapableObj && poseOwnerAsset && (

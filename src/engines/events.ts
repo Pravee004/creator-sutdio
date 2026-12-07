@@ -5,6 +5,7 @@ import type {
   ActivityId,
   EventRule,
   EventTrigger,
+  InteractionStateKey,
   Ms,
   ObjectId,
   ProjectDocument,
@@ -226,11 +227,84 @@ export function dispatchRuntimeEvent(
   return { blockingFeedbackPending, admittedActions: admittedCount };
 }
 
-export function getRulesForActivity(doc: ProjectDocument, activityId: ActivityId): Record<'before' | 'correct' | 'incorrect' | 'hint' | 'completed', EventRule[]> {
-  const buckets: Record<'before' | 'correct' | 'incorrect' | 'hint' | 'completed', EventRule[]> = {
+export function executeActionIds(
+  doc: ProjectDocument,
+  session: RuntimeSession,
+  actionIds: readonly ActionId[],
+  context: {
+    sceneId: SceneId;
+    sceneTimeMs: Ms;
+    feedbackTimeMs: Ms;
+    objectId?: ObjectId;
+    activityId?: ActivityId;
+    depth?: number;
+  },
+  hooks: EventExecutionHooks = {}
+): void {
+  const depth = context.depth ?? 0;
+  for (const aid of actionIds) {
+    const action = doc.actions[aid];
+    if (!action || !action.enabled) continue;
+
+    if (action.category === 'navigation') {
+      hooks.onNavigationAction?.(action);
+      return;
+    }
+
+    if (action.category === 'audio') {
+      hooks.onAudioAction?.(action);
+    } else if (action.category === 'data') {
+      const mutRes = reduceDataAction(action.spec, doc, session);
+      if (mutRes.ok && mutRes.value.changed && action.spec.type === 'modifyVariable') {
+        hooks.onVariableChanged?.(action.spec.variableId, context.sceneId, depth + 1);
+      }
+    } else if (action.category === 'activity') {
+      hooks.onActivityAction?.(action, context.activityId);
+    } else {
+      const delayMs = action.schedule.kind === 'event' ? action.schedule.delayMs : 0;
+      const startMs = context.feedbackTimeMs + delayMs;
+      const durMs =
+        action.schedule.timing.kind === 'range'
+          ? Math.max(0, action.schedule.timing.range.endMs - action.schedule.timing.range.startMs)
+          : 0;
+      const endMs = startMs + durMs;
+      const targetObjectId =
+        action.target.kind === 'eventObject'
+          ? context.objectId
+          : action.target.kind === 'object'
+            ? action.target.objectId
+            : undefined;
+      hooks.onSpawnVisualAction?.(
+        {
+          action,
+          targetObjectId,
+          startedAtFeedbackMs: startMs,
+          endAtFeedbackMs: endMs,
+        },
+        'all'
+      );
+    }
+
+    hooks.onTrace?.({
+      timestampMs: context.feedbackTimeMs,
+      kind: 'action',
+      summary: `Admitted ${action.category}:${action.name}`,
+    });
+  }
+}
+
+export function getRulesForActivity(
+  doc: ProjectDocument,
+  activityId: ActivityId
+): Record<InteractionStateKey, EventRule[]> {
+  const buckets: Record<InteractionStateKey, EventRule[]> = {
     before: [],
+    onClick: [],
+    onReveal: [],
     correct: [],
     incorrect: [],
+    correctStep: [],
+    incorrectStep: [],
     hint: [],
     completed: [],
   };
@@ -239,8 +313,12 @@ export function getRulesForActivity(doc: ProjectDocument, activityId: ActivityId
     if (!rule) continue;
     const t = rule.trigger;
     if (t.kind === 'activityActivated' && t.activityId === activityId) buckets.before.push(rule);
+    else if (t.kind === 'activityInput' && t.activityId === activityId && t.event === 'tap') buckets.onClick.push(rule);
+    else if (t.kind === 'activityInput' && t.activityId === activityId && t.event === 'reveal') buckets.onReveal.push(rule);
     else if (t.kind === 'validationResult' && t.activityId === activityId && t.result === 'correct') buckets.correct.push(rule);
     else if (t.kind === 'validationResult' && t.activityId === activityId && t.result === 'incorrect') buckets.incorrect.push(rule);
+    else if (t.kind === 'activityInput' && t.activityId === activityId && t.event === 'correctStep') buckets.correctStep.push(rule);
+    else if (t.kind === 'activityInput' && t.activityId === activityId && t.event === 'incorrectStep') buckets.incorrectStep.push(rule);
     else if (t.kind === 'hintRequested' && t.activityId === activityId) buckets.hint.push(rule);
     else if (t.kind === 'activityCompleted' && t.activityId === activityId) buckets.completed.push(rule);
   }
@@ -250,7 +328,7 @@ export function getRulesForActivity(doc: ProjectDocument, activityId: ActivityId
 export function createRuleForActivityState(
   sceneId: SceneId,
   activityId: ActivityId,
-  state: 'before' | 'correct' | 'incorrect' | 'hint' | 'completed',
+  state: InteractionStateKey,
   ruleId: RuleId
 ): EventRule {
   let trigger: EventTrigger;
@@ -258,11 +336,23 @@ export function createRuleForActivityState(
     case 'before':
       trigger = { kind: 'activityActivated', activityId };
       break;
+    case 'onClick':
+      trigger = { kind: 'activityInput', activityId, event: 'tap' };
+      break;
+    case 'onReveal':
+      trigger = { kind: 'activityInput', activityId, event: 'reveal' };
+      break;
     case 'correct':
       trigger = { kind: 'validationResult', activityId, result: 'correct' };
       break;
     case 'incorrect':
       trigger = { kind: 'validationResult', activityId, result: 'incorrect' };
+      break;
+    case 'correctStep':
+      trigger = { kind: 'activityInput', activityId, event: 'correctStep' };
+      break;
+    case 'incorrectStep':
+      trigger = { kind: 'activityInput', activityId, event: 'incorrectStep' };
       break;
     case 'hint':
       trigger = { kind: 'hintRequested', activityId };

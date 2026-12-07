@@ -4,6 +4,7 @@ import { AppearancePresets } from './AppearancePresets';
 import { ArtworkThumbnail } from '../../../components/render/ArtworkRenderer';
 import { ActionAudition } from './ActionAudition';
 import { ClipTiming } from './ClipTiming';
+import { TapClickInspector } from './TapClickInspector';
 import { AudioProperties } from './AudioProperties';
 import { ActivitySetup } from './ActivitySetup';
 import { ObjectInspector } from './ObjectInspector';
@@ -507,6 +508,16 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
   if (selectedActivityId && doc.activities[selectedActivityId]) {
     const activity = doc.activities[selectedActivityId]!;
     const activityClip = Object.values(doc.clips).find(clip => clip?.kind === 'interactive' && clip.activityId === activity.id);
+    if (activity.kind === 'tapClick') {
+      return (
+        <TapClickInspector
+          doc={doc}
+          activity={activity}
+          activityClip={activityClip?.kind === 'interactive' ? activityClip : undefined}
+          onOpenPreview={onOpenPreview}
+        />
+      );
+    }
     const stateBuckets = getRulesForActivity(doc, activity.id);
     const activeStateRules = stateBuckets[selectedInteractionState] ?? [];
     const sceneObjects = Object.values(doc.objects).filter((o): o is SceneObject => Boolean(o && o.sceneId === activeSceneId));
@@ -595,61 +606,6 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ onOpenPreview 
         </div>
 
         <PropertySection title="Participants & Roles">
-          {activity.kind === 'tapClick' && (
-            <>
-              <div className="cs-prop-row">
-                <span className="cs-prop-row__label">Interactive Objects</span>
-                <button
-                  type="button"
-                  className="cs-btn cs-btn--sm"
-                  onClick={() =>
-                    startCanvasPick({
-                      label: 'Click an object on canvas to add to Tap/Click',
-                      onPickObject: (oid) => {
-                        const next = structuredClone(activity);
-                        if (next.kind === 'tapClick' && !next.config.objectIds.includes(oid)) {
-                          next.config.objectIds.push(oid);
-                          dispatch({ type: 'replaceActivity', activityId: activity.id, next });
-                        }
-                      },
-                    })
-                  }
-                >
-                  <Crosshair size={13} />
-                  <span>Pick Object</span>
-                </button>
-              </div>
-              {activity.config.objectIds.map((oid) => {
-                const obj = doc.objects[oid];
-                if (!obj) return null;
-                const isCorrect =
-                  activity.config.validation.kind === 'correctObjects' &&
-                  activity.config.validation.correctObjectIds.includes(oid);
-                return (
-                  <div key={oid} className="cs-list-item">
-                    <span className="cs-list-item__name">{obj.name}</span>
-                    <button
-                      type="button"
-                      className={`cs-btn cs-btn--sm ${isCorrect ? 'cs-btn--primary' : ''}`}
-                      onClick={() => {
-                        const next = structuredClone(activity);
-                        if (next.kind === 'tapClick' && next.config.validation.kind === 'correctObjects') {
-                          const list = next.config.validation.correctObjectIds;
-                          const idx = list.indexOf(oid);
-                          if (idx >= 0) list.splice(idx, 1);
-                          else list.push(oid);
-                          dispatch({ type: 'replaceActivity', activityId: activity.id, next });
-                        }
-                      }}
-                    >
-                      {isCorrect ? 'Correct' : 'Distractor'}
-                    </button>
-                  </div>
-                );
-              })}
-            </>
-          )}
-
           <ActivitySetup key={activity.id} activity={activity} project={doc} />
         </PropertySection>
 

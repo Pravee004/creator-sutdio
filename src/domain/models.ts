@@ -168,7 +168,17 @@ export interface AudioAsset extends AssetBase {
   sampleRate?: number;
   channels?: number;
   category: 'music' | 'effect' | 'voice' | 'other';
-  generation?: { provider: string; language: string; voiceId: string; mock: boolean };
+  generation?: {
+    provider: string;
+    modelVersion?: string;
+    language: string;
+    voiceId: string;
+    voiceName?: string;
+    dialogueText?: string;
+    speed?: number;
+    waveform?: number[];
+    mock: boolean;
+  };
 }
 
 export interface VideoAsset extends AssetBase {
@@ -436,6 +446,9 @@ export interface ObjectBase {
   initiallyVisible: boolean;
 }
 
+import type { ButtonConfig, ButtonStyleId } from './buttonStyles';
+export type { ButtonConfig, ButtonStyleId };
+
 export type SceneObject = ObjectBase &
   (
     | { kind: 'character'; assetId: AssetId; poseOverrideId?: PoseId }
@@ -444,6 +457,7 @@ export type SceneObject = ObjectBase &
     | { kind: 'video'; assetId: AssetId; sourceRange: TimeRange; playbackRate: number; muted: boolean }
     | { kind: 'shape'; geometry: Geometry; appearance: Omit<Appearance, 'opacity'> }
     | { kind: 'text'; text: string; style: TextStyle; appearance: Omit<Appearance, 'opacity'> }
+    | { kind: 'button'; button: ButtonConfig; appearance: Omit<Appearance, 'opacity'> }
     | { kind: 'group'; childIds: ObjectId[] }
     | {
         kind: 'dataDisplay';
@@ -717,7 +731,7 @@ export type AudioActionSpec =
 
 export type ActivityActionSpec =
   | { type: 'select' | 'deselect' | 'enableObject' | 'disableObject' }
-  | { type: 'validateAnswer' | 'submit' | 'reset' | 'retry' | 'showHint' };
+  | { type: 'validateAnswer' | 'submit' | 'reset' | 'retry' | 'showHint' | 'completeActivity' };
 
 export type NavigationSpec =
   | { type: 'goToScene'; sceneId: SceneId }
@@ -836,7 +850,17 @@ export type EventTrigger =
   | {
       kind: 'activityInput';
       activityId: ActivityId;
-      event: 'tap' | 'drop' | 'connect' | 'stroke' | 'count' | 'listening' | 'processing';
+      event:
+        | 'tap'
+        | 'reveal'
+        | 'correctStep'
+        | 'incorrectStep'
+        | 'drop'
+        | 'connect'
+        | 'stroke'
+        | 'count'
+        | 'listening'
+        | 'processing';
     }
   | { kind: 'timerElapsed'; timerId: TimerId }
   | { kind: 'variableChanged'; variableId: VariableId };
@@ -912,6 +936,27 @@ export interface ActivityBase {
   feedbackBarrier: 'immediate' | 'afterBlockingActions' | 'manualContinue';
 }
 
+export type TapMode =
+  | 'trigger'
+  | 'selectOne'
+  | 'selectMultiple'
+  | 'explore'
+  | 'reveal'
+  | 'tapInOrder';
+
+export type InteractionStateKey =
+  | 'before'
+  | 'onClick'
+  | 'onReveal'
+  | 'correct'
+  | 'incorrect'
+  | 'correctStep'
+  | 'incorrectStep'
+  | 'hint'
+  | 'completed';
+
+export type TapOutcome = 'success' | 'failed' | 'expired' | 'cancelled';
+
 export interface TapClickConfig {
   objectIds: ObjectId[];
   selection: SelectionConfig;
@@ -922,6 +967,16 @@ export interface TapClickConfig {
     | { kind: 'tapCount'; requiredCount: number; unique: boolean };
   purpose: 'select' | 'explore' | 'reveal' | 'trigger' | 'sequence' | 'count';
   requiredObjectIds?: ObjectId[];
+  tapMode?: TapMode;
+  endPolicy?: 'untilCompleted' | 'fixed';
+  onCompletion?: 'resume' | 'stayPaused';
+  triggerCompletion?: 'firstClick' | 'manual';
+  exploreCompletion?: 'allRequired' | 'first' | 'manual';
+  repeatVisits?: boolean;
+  retryPolicy?: 'keepProgress' | 'restartSequence';
+  targetActions?: Partial<Record<ObjectId, ActionId[]>>;
+  revealTargets?: Partial<Record<ObjectId, ObjectId[]>>;
+  hintObjectId?: ObjectId;
 }
 
 export interface MultipleChoiceConfig {
@@ -1134,7 +1189,19 @@ export interface StudentStroke {
 
 export type ActivityRun = ActivityRunBase &
   (
-    | { kind: 'tapClick'; selectedIds: ObjectId[]; tapHistory: ObjectId[]; exploredIds: ObjectId[] }
+    | {
+        kind: 'tapClick';
+        selectedIds: ObjectId[];
+        tapHistory: ObjectId[];
+        exploredIds: ObjectId[];
+        revealedIds?: ObjectId[];
+        acceptedOrder?: ObjectId[];
+        tentativeOrder?: ObjectId[];
+        failureCount?: number;
+        outcome?: TapOutcome;
+        beforeExecuted?: boolean;
+        completedExecuted?: boolean;
+      }
     | { kind: 'multipleChoice'; selectedOptionIds: string[]; optionOrder: string[] }
     | { kind: 'dragDrop'; placements: Pair[] }
     | { kind: 'matchPairs'; connections: Pair[] }

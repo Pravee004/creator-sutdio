@@ -7,6 +7,7 @@ import type {
 } from '../../domain/models';
 import type { EvaluatedObjectState } from '../../engines/actions';
 import { formatDisplayValue, readValueRef } from '../../engines/data';
+import { resolveButtonVisualStyle } from '../../domain/buttonStyles';
 import { ArtworkSvgNodes } from './ArtworkRenderer';
 import { useMediaSource } from './useMediaSource';
 import { resolveActivePoseId, resolvePoseArtwork } from './poseArtworkResolver';
@@ -271,6 +272,76 @@ function ObjectLayer({doc,obj,ev,transform,session}:ObjectLayerProps) {
         </text>
       );
     }
+  } else if (obj.kind === 'button') {
+    const btnStyle = resolveButtonVisualStyle(obj.button, ev?.overrideButtonStyleId);
+    const fillPaint = ev?.overrideColor ?? btnStyle.fill;
+    const strokePaint = ev?.overrideStrokeColor ?? btnStyle.stroke;
+    const sw = ev?.overrideStrokeWidth ?? btnStyle.strokeWidth;
+    const rawRadius = ev?.overrideCornerRadius ?? btnStyle.cornerRadius;
+    const rx = Math.min(rawRadius, Math.min(width, height) / 2);
+    const labelStr = ev?.overrideText ?? obj.button.label;
+    const gradId = `cs-btn-grad-${obj.id}`;
+    const shadowId = `cs-btn-shadow-${obj.id}`;
+    const lines = labelStr.split('\n');
+    const lineStep = btnStyle.fontSize * 1.2;
+
+    content = (
+      <g>
+        {(btnStyle.gradientTo || btnStyle.shadowEnabled) && (
+          <defs>
+            {btnStyle.gradientTo && !ev?.overrideColor && (
+              <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor={btnStyle.fill} />
+                <stop offset="100%" stopColor={btnStyle.gradientTo} />
+              </linearGradient>
+            )}
+            {btnStyle.shadowEnabled && (
+              <filter id={shadowId} x="-20%" y="-20%" width="140%" height="160%">
+                <feDropShadow
+                  dx={0}
+                  dy={btnStyle.shadowOffsetY}
+                  stdDeviation={btnStyle.shadowBlur / 2}
+                  floodColor={btnStyle.shadowColor}
+                />
+              </filter>
+            )}
+          </defs>
+        )}
+        <rect
+          x={x}
+          y={y}
+          width={width}
+          height={height}
+          rx={rx}
+          ry={rx}
+          fill={btnStyle.gradientTo && !ev?.overrideColor ? `url(#${gradId})` : fillPaint}
+          stroke={strokePaint}
+          strokeWidth={sw}
+          filter={btnStyle.shadowEnabled ? `url(#${shadowId})` : undefined}
+        />
+        <text
+          x={cx}
+          y={cy}
+          textAnchor="middle"
+          dominantBaseline="central"
+          fontFamily={btnStyle.fontFamily}
+          fontSize={btnStyle.fontSize}
+          fontWeight={btnStyle.fontWeight}
+          fill={btnStyle.textColor}
+          style={{ userSelect: 'none' }}
+        >
+          {lines.map((line, index) => (
+            <tspan
+              key={index}
+              x={cx}
+              dy={index ? lineStep : -((lines.length - 1) * lineStep) / 2}
+            >
+              {line || '\u00a0'}
+            </tspan>
+          ))}
+        </text>
+      </g>
+    );
   } else if (obj.kind === 'dataDisplay') {
     const fill =
       obj.appearance.fills[0]?.paint.kind === 'solid'

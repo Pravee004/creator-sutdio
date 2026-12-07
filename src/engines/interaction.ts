@@ -14,6 +14,7 @@ import type {
   StudentStroke,
 } from '../domain/models';
 import { evaluateCondition } from './data';
+import { getRequiredSelectMultipleCount, getTapMode } from './tapClick';
 
 export type ActivityInput =
   | { kind: 'tapObject'; objectId: ObjectId }
@@ -122,7 +123,19 @@ export function initializeActivityRun(
 
   switch (activity.kind) {
     case 'tapClick':
-      return { ...base, kind: 'tapClick', selectedIds: [], tapHistory: [], exploredIds: [] };
+      return {
+        ...base,
+        kind: 'tapClick',
+        selectedIds: [],
+        tapHistory: [],
+        exploredIds: [],
+        revealedIds: [],
+        acceptedOrder: [],
+        tentativeOrder: [],
+        failureCount: 0,
+        beforeExecuted: false,
+        completedExecuted: false,
+      };
     case 'multipleChoice': {
       const ids = activity.config.options.map((o) => o.id);
       return {
@@ -215,23 +228,84 @@ export function reduceActivityInput(
 
   if (activity.kind === 'tapClick' && run.kind === 'tapClick' && input.kind === 'tapObject') {
     if (!activity.config.objectIds.includes(input.objectId)) return run;
+    const mode = getTapMode(activity.config);
+
+    if (mode === 'explore') {
+      const repeat = activity.config.repeatVisits ?? true;
+      if (!repeat && run.exploredIds.includes(input.objectId)) return run;
+      const tapHistory = [...run.tapHistory, input.objectId];
+      const exploredIds = run.exploredIds.includes(input.objectId)
+        ? run.exploredIds
+        : [...run.exploredIds, input.objectId];
+      return { ...run, tapHistory, exploredIds, lastAnswer: input.objectId };
+    }
+
+    if (mode === 'reveal') {
+      const repeat = activity.config.repeatVisits ?? false;
+      const prevRevealed = run.revealedIds ?? [];
+      if (!repeat && prevRevealed.includes(input.objectId)) return run;
+      const tapHistory = [...run.tapHistory, input.objectId];
+      const revealedIds = prevRevealed.includes(input.objectId)
+        ? prevRevealed
+        : [...prevRevealed, input.objectId];
+      return { ...run, tapHistory, revealedIds, lastAnswer: input.objectId };
+    }
+
+    if (mode === 'tapInOrder') {
+      const order =
+        activity.config.validation.kind === 'sequence'
+          ? activity.config.validation.objectIds
+          : activity.config.objectIds;
+      const accepted = [...(run.acceptedOrder ?? [])];
+      const expectedNext = order[accepted.length];
+      const tapHistory = [...run.tapHistory, input.objectId];
+      if (expectedNext && input.objectId === expectedNext) {
+        accepted.push(input.objectId);
+        return {
+          ...run,
+          tapHistory,
+          acceptedOrder: accepted,
+          lastResult: accepted.length === order.length ? 'correct' : 'partial',
+          lastAnswer: input.objectId,
+        };
+      }
+      return {
+        ...run,
+        tapHistory,
+        failureCount: (run.failureCount ?? 0) + 1,
+        lastResult: 'incorrect',
+        lastAnswer: input.objectId,
+      };
+    }
+
+    if (mode === 'trigger') {
+      const tapHistory = [...run.tapHistory, input.objectId];
+      const exploredIds = run.exploredIds.includes(input.objectId)
+        ? run.exploredIds
+        : [...run.exploredIds, input.objectId];
+      return { ...run, tapHistory, exploredIds, lastAnswer: input.objectId };
+    }
+
     const tapHistory = [...run.tapHistory, input.objectId];
     const exploredIds = run.exploredIds.includes(input.objectId)
       ? run.exploredIds
       : [...run.exploredIds, input.objectId];
 
     let selectedIds = [...run.selectedIds];
-    if (activity.config.selection.mode === 'single') {
+    if (mode === 'selectOne' || activity.config.selection.mode === 'single') {
       selectedIds =
         activity.config.selection.allowDeselect && selectedIds.includes(input.objectId)
           ? []
           : [input.objectId];
-    } else if (activity.config.selection.mode === 'multiple') {
-      if (selectedIds.includes(input.objectId) && activity.config.selection.allowDeselect) {
+    } else if (mode === 'selectMultiple' || activity.config.selection.mode === 'multiple') {
+      if (selectedIds.includes(input.objectId)) {
         selectedIds = selectedIds.filter((id) => id !== input.objectId);
-      } else if (!selectedIds.includes(input.objectId)) {
-        const limit = activity.config.selection.limit;
-        if (!limit || selectedIds.length < limit) selectedIds.push(input.objectId);
+      } else {
+        const reqCount = getRequiredSelectMultipleCount(activity.config);
+        const limit = reqCount > 0 ? reqCount : activity.config.selection.limit;
+        if (!limit || selectedIds.length < limit) {
+          selectedIds.push(input.objectId);
+        }
       }
     }
     return { ...run, selectedIds, tapHistory, exploredIds, lastAnswer: input.objectId };
@@ -431,35 +505,68 @@ export function validateActivityRun(activity: Activity, run: ActivityRun): Valid
   switch (activity.kind) {
     case 'tapClick': {
       if (run.kind !== 'tapClick') return { grade: 'incorrect', requiredSatisfied: false };
+      const mode = getTapMode(activity.config);
       const v = activity.config.validation;
+
+      if (mode === 'trigger') {
+        const manual = activity.config.triggerCompletion === 'manual';
+        return {
+          grade: 'ungraded',
+          requiredSatisfied: manual ? false : run.tapHistory.length > 0,
+        };
+      }
+
+      if (mode === 'explore') {
+        const policy = activity.config.exploreCompletion ?? 'allRequired';
+        if (policy === 'manual') return { grade: 'ungraded', requiredSatisfied: false };
+        if (policy === 'first') return { grade: 'ungraded', requiredSatisfied: run.exploredIds.length >= 1 };
+        const req = activity.config.requiredObjectIds ?? [];
+        const done = req.length > 0 && req.every((id) => run.exploredIds.includes(id));
+        return { grade: 'ungraded', requiredSatisfied: done };
+      }
+
+      if (mode === 'reveal') {
+        const policy = activity.config.exploreCompletion ?? 'allRequired';
+        const revealed = run.revealedIds ?? [];
+        if (policy === 'manual') return { grade: 'ungraded', requiredSatisfied: false };
+        if (policy === 'first') return { grade: 'ungraded', requiredSatisfied: revealed.length >= 1 };
+        const req = activity.config.requiredObjectIds ?? [];
+        const done = req.length > 0 && req.every((id) => revealed.includes(id));
+        return { grade: 'ungraded', requiredSatisfied: done };
+      }
+
+      if (mode === 'tapInOrder' || v.kind === 'sequence') {
+        const seq = v.kind === 'sequence' ? v.objectIds : activity.config.objectIds;
+        const accepted = run.acceptedOrder ?? run.tapHistory;
+        if (run.lastResult === 'incorrect') {
+          return { grade: 'incorrect', requiredSatisfied: false };
+        }
+        if (accepted.length >= seq.length && seq.length > 0) {
+          return { grade: 'correct', requiredSatisfied: true };
+        }
+        return { grade: 'partial', requiredSatisfied: false };
+      }
+
       if (v.kind === 'none') {
         const req = activity.config.requiredObjectIds;
         const done = req ? req.every((id) => run.exploredIds.includes(id)) : true;
         return { grade: 'ungraded', requiredSatisfied: done };
       }
       if (v.kind === 'correctObjects') {
-        if (v.match === 'any') {
+        if (mode === 'selectOne' || v.match === 'any') {
           const ok =
             run.selectedIds.length === 1 && v.correctObjectIds.includes(run.selectedIds[0]!);
           return { grade: ok ? 'correct' : 'incorrect', requiredSatisfied: ok };
         }
         const expected = new Set(v.correctObjectIds);
         const actual = new Set(run.selectedIds);
+        if (actual.size < expected.size && run.selectedIds.every((id) => expected.has(id))) {
+          return { grade: 'partial', requiredSatisfied: false };
+        }
         const hasWrong = run.selectedIds.some((id) => !expected.has(id));
         const allRight = expected.size === actual.size && !hasWrong;
         if (allRight) return { grade: 'correct', requiredSatisfied: true };
-        if (!hasWrong && actual.size > 0) return { grade: 'partial', requiredSatisfied: false };
         return { grade: 'incorrect', requiredSatisfied: false };
-      }
-      if (v.kind === 'sequence') {
-        const seq = v.objectIds;
-        const hist = run.tapHistory;
-        if (hist.length === 0) return { grade: 'incorrect', requiredSatisfied: false };
-        for (let i = 0; i < hist.length; i++) {
-          if (hist[i] !== seq[i]) return { grade: 'incorrect', requiredSatisfied: false };
-        }
-        if (hist.length === seq.length) return { grade: 'correct', requiredSatisfied: true };
-        return { grade: 'partial', requiredSatisfied: false };
       }
       if (v.kind === 'tapCount') {
         const count = v.unique ? run.exploredIds.length : run.tapHistory.length;

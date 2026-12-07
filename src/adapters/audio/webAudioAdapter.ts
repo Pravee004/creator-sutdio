@@ -39,6 +39,7 @@ export interface PlayClipOptions {
   loop?: boolean;
   loopStartSec?: number;
   loopEndSec?: number;
+  onEnded?: () => void;
 }
 
 async function readBlobArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
@@ -279,10 +280,22 @@ export class WebAudioPlaybackAdapter {
         source.disconnect();
         clipGain.disconnect();
         this.activeSources.delete(channel);
+        opts.onEnded?.();
       }
     };
 
     return { ok: true, diagnostics };
+  }
+
+  invalidate(blobId: string): void {
+    this.decodedCache.delete(blobId);
+    this.diagnosticsCache.delete(blobId);
+  }
+
+  getChannelElapsedSec(channel: string): number | null {
+    const active = this.activeSources.get(channel);
+    if (!active || !this.ctx) return null;
+    return Math.max(0, this.ctx.currentTime - active.startedAt);
   }
 
   hasChannel(channel: string): boolean {

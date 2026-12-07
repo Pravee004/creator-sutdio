@@ -44,6 +44,7 @@ import {
   type TransformPropertyKey,
 } from './panels/propertyKeyframeAdapter';
 import { SceneObjectContent } from '../../components/render/SceneObjectContent';
+import { resolveButtonVisualStyle } from '../../domain/buttonStyles';
 import { InlineCanvasTextEditor } from '../../components/render/InlineCanvasTextEditor';
 import { ArtworkSvgNodes } from '../../components/render/ArtworkRenderer';
 import {
@@ -860,6 +861,7 @@ export const SceneCanvas: React.FC = () => {
         onPointerDown={(e) => handleObjectPointerDown(obj, e)}
         onDoubleClick={(e) => {
           e.stopPropagation();
+          if (canvasPickRequest) return;
           const parentGrp = findParentGroup(obj.id);
           if (parentGrp && editingGroupId !== parentGrp.id) {
             const topOrNext = resolveClickTargetObject(obj);
@@ -876,7 +878,7 @@ export const SceneCanvas: React.FC = () => {
             }
           }
           if (
-            obj.kind === 'text' &&
+            (obj.kind === 'text' || obj.kind === 'button') &&
             !obj.editorLocked &&
             !compiled?.visualItems.some(
               (item) => item.objectId === obj.id && doc.tracks[item.trackId]?.editorLocked
@@ -929,6 +931,69 @@ export const SceneCanvas: React.FC = () => {
               setTextEditor(null);
             }}
           />
+        ) : obj.kind === 'button' && textEditor === obj.id ? (
+          (() => {
+            const btnStyle = resolveButtonVisualStyle(obj.button, ev?.overrideButtonStyleId);
+            const rx = Math.min(ev?.overrideCornerRadius ?? btnStyle.cornerRadius, Math.min(width, height) / 2);
+            const gradId = `cs-btn-edit-grad-${obj.id}`;
+            return (
+              <g>
+                {btnStyle.gradientTo && !ev?.overrideColor && (
+                  <defs>
+                    <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stopColor={btnStyle.fill} />
+                      <stop offset="100%" stopColor={btnStyle.gradientTo} />
+                    </linearGradient>
+                  </defs>
+                )}
+                <rect
+                  x={x}
+                  y={y}
+                  width={width}
+                  height={height}
+                  rx={rx}
+                  ry={rx}
+                  fill={btnStyle.gradientTo && !ev?.overrideColor ? `url(#${gradId})` : (ev?.overrideColor ?? btnStyle.fill)}
+                  stroke={ev?.overrideStrokeColor ?? btnStyle.stroke}
+                  strokeWidth={ev?.overrideStrokeWidth ?? btnStyle.strokeWidth}
+                />
+                <InlineCanvasTextEditor
+                  x={x}
+                  y={y}
+                  width={width}
+                  height={height}
+                  initialText={ev?.overrideText ?? obj.button.label}
+                  color={btnStyle.textColor}
+                  fontFamily={btnStyle.fontFamily}
+                  fontSize={btnStyle.fontSize}
+                  fontWeight={btnStyle.fontWeight}
+                  italic={false}
+                  underline={false}
+                  lineHeight={1.2}
+                  letterSpacing={0}
+                  align="center"
+                  onDraftChange={(text) =>
+                    useEditorStore.getState().setInlineTextDraft({ targetId: obj.id, text })
+                  }
+                  onCommit={(nextText) => {
+                    useEditorStore.getState().setInlineTextDraft(null);
+                    if (nextText !== obj.button.label) {
+                      dispatch({
+                        type: 'updateSceneObject',
+                        objectId: obj.id,
+                        patch: { button: { ...obj.button, label: nextText } } as Partial<SceneObject>,
+                      });
+                    }
+                    setTextEditor(null);
+                  }}
+                  onCancel={() => {
+                    useEditorStore.getState().setInlineTextDraft(null);
+                    setTextEditor(null);
+                  }}
+                />
+              </g>
+            );
+          })()
         ) : (
           <g filter={useFilter ? `url(#${filterId})` : undefined}>{content}</g>
         )}
@@ -1490,7 +1555,7 @@ export const SceneCanvas: React.FC = () => {
       {/* Pasteboard & Artboard */}
       <div className="cs-canvas-caption"><span>{scene.name}</span><span>{canvasW} × {canvasH}</span></div>
       <div
-        className={`cs-canvas-stage ${activeToolId === 'hand' ? 'cs-canvas-stage--hand' : ''}`}
+        className={`cs-canvas-stage ${activeToolId === 'hand' ? 'cs-canvas-stage--hand' : ''} ${canvasPickRequest ? 'cs-canvas-stage--picking' : ''}`}
         ref={stageRef}
         onPointerDown={handleStagePointerDown}
         style={{

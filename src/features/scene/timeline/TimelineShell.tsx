@@ -40,10 +40,11 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { ActionId, Easing, KeyframeId, Ms, ObjectId, SceneObject } from '../../../domain/models';
+import type { ActionId, AudioAsset, Easing, KeyframeId, Ms, ObjectId, SceneObject } from '../../../domain/models';
 import { useProjectStore } from '../../../application/projectStore';
 import { useEditorStore } from '../../../application/editorStore';
 import { Tooltip } from '../../../components/ui/Tooltip';
+import { STATE_LABELS, getStatesForTapMode, getTapMode } from '../../../engines/tapClick';
 import { getEffectiveSceneDuration, getObjectClip, getObjectLocalActions } from '../../../engines/timeline';
 import { evaluateSceneVisualState } from '../../../engines/actions';
 import { getEasingLabel, normalizeEasing } from '../../../engines/easing';
@@ -667,7 +668,10 @@ export const TimelineShell: React.FC = () => {
       {selectedActivity && activityRuleBuckets && (
         <div className="cs-states-strip" role="region" aria-label="Interaction States">
           <span className="cs-states-strip__label">Interaction States:</span>
-          {(['before', 'correct', 'incorrect', 'hint', 'completed'] as const).map((st) => {
+          {(selectedActivity.kind === 'tapClick'
+            ? getStatesForTapMode(getTapMode(selectedActivity.config))
+            : (['before', 'correct', 'incorrect', 'hint', 'completed'] as const)
+          ).map((st) => {
             const count = activityRuleBuckets[st].reduce(
               (acc, r) => acc + r.then.reduce((a2, g) => a2 + g.actionIds.length, 0),
               0
@@ -680,7 +684,7 @@ export const TimelineShell: React.FC = () => {
                 className={`cs-state-chip ${active ? 'cs-state-chip--active' : ''}`}
                 onClick={() => setInteractionState(st)}
               >
-                <span>{st.charAt(0).toUpperCase() + st.slice(1)}</span>
+                <span>{STATE_LABELS[st]}</span>
                 <span className="cs-state-chip__count tabular-nums">{count}</span>
               </button>
             );
@@ -1221,6 +1225,39 @@ export const TimelineShell: React.FC = () => {
             <div
               className="cs-timeline__lanes"
               ref={tracksAreaRef}
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('application/x-canopy-audio-asset')) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                }
+              }}
+              onDrop={(e) => {
+                const assetId = e.dataTransfer.getData('application/x-canopy-audio-asset');
+                if (!assetId || !doc || !activeSceneId) return;
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                const x = Math.max(0, e.clientX - rect.left + e.currentTarget.scrollLeft);
+                const startMs = Math.max(0, Math.round(x / pxPerMs));
+                const scene = doc.scenes[activeSceneId];
+                if (!scene) return;
+                let trackId = scene.trackOrder.find(
+                  (tid) => doc.tracks[tid]?.kind === 'audio' && !doc.tracks[tid]?.editorLocked
+                );
+                if (!trackId) {
+                  const res = dispatch({ type: 'addTrack', sceneId: activeSceneId, kind: 'audio', name: 'Audio 1' });
+                  if (res.ok && res.changedEntityIds[0]) {
+                    trackId = res.changedEntityIds[0] as typeof trackId;
+                  }
+                }
+                if (trackId) {
+                  dispatch({
+                    type: 'insertAudioClip',
+                    assetId: assetId as AudioAsset['id'],
+                    trackId,
+                    startMs,
+                  });
+                }
+              }}
               onScroll={(e) => {
                 const el = e.currentTarget;
                 if (headersRef.current) headersRef.current.scrollTop = el.scrollTop;

@@ -137,7 +137,7 @@ export function createDefaultEffect(kind: NewEffectKind, id: string, seed = 1047
 }
 
 export function getObjectEffects(obj: SceneObject): VisualEffect[] {
-  if (obj.kind === 'shape' || obj.kind === 'text' || obj.kind === 'dataDisplay') {
+  if (obj.kind === 'shape' || obj.kind === 'text' || obj.kind === 'button' || obj.kind === 'dataDisplay') {
     return obj.appearance.effects;
   }
   return obj.appearanceOverride?.effects ?? [];
@@ -147,7 +147,7 @@ export function buildEffectsPatch(
   obj: SceneObject,
   effects: VisualEffect[]
 ): Partial<SceneObject> {
-  if (obj.kind === 'shape' || obj.kind === 'text' || obj.kind === 'dataDisplay') {
+  if (obj.kind === 'shape' || obj.kind === 'text' || obj.kind === 'button' || obj.kind === 'dataDisplay') {
     return {
       appearance: {
         ...obj.appearance,

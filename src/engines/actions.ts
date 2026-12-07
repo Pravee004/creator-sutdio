@@ -1,6 +1,7 @@
 import type {
   Action,
   AssetId,
+  ButtonStyleId,
   CharacterAnimation,
   Easing,
   Keyframe,
@@ -16,6 +17,7 @@ import type {
 import { getObjectClip } from './timeline';
 import { evaluateStyleAnimation, type EvaluatedTextUnit } from './styleEvaluator';
 import { evaluateEasing, normalizeEasing } from './easing';
+import { isButtonStyleId } from '../domain/buttonStyles';
 
 export const POSE_RATE_PER_SEC: Record<'slow' | 'normal' | 'fast', number> = {
   slow: 4,
@@ -75,6 +77,7 @@ export interface EvaluatedObjectState {
   squashX: number;
   squashY: number;
   poseId?: PoseId;
+  overrideButtonStyleId?: ButtonStyleId;
   overrideAssetId?: AssetId;
   overrideColor?: string;
   overrideCornerRadius?: number;
@@ -561,10 +564,12 @@ function applySingleAction(
           const keyedPoseId = discreteChannelValue(keys, time);
           if (keyedPoseId) {
             state.appearanceBlend = undefined;
-            if (doc.poses[keyedPoseId as PoseId]) {
+            const obj = doc.objects[state.objectId];
+            if (obj?.kind === 'button' && isButtonStyleId(keyedPoseId)) {
+              state.overrideButtonStyleId = keyedPoseId;
+            } else if (doc.poses[keyedPoseId as PoseId]) {
               state.poseId = keyedPoseId as PoseId;
             } else {
-              const obj = doc.objects[state.objectId];
               const ownerAsset =
                 obj && (obj.kind === 'character' || obj.kind === 'artwork' || obj.kind === 'image')
                   ? doc.assets[obj.assetId]
@@ -620,8 +625,10 @@ function applySingleAction(
 
     case 'style': {
       const obj = doc.objects[state.objectId];
-      const textContent = obj?.kind === 'text' ? obj.text : undefined;
-      const fontSize = obj?.kind === 'text' ? obj.style.fontSize : 24;
+      const textContent =
+        obj?.kind === 'text' ? obj.text : obj?.kind === 'button' ? obj.button.label : undefined;
+      const fontSize =
+        obj?.kind === 'text' ? obj.style.fontSize : obj?.kind === 'button' ? (obj.button.fontSize ?? 32) : 24;
       evaluateStyleAnimation(
         state,
         baseTransform,
@@ -685,6 +692,7 @@ export function evaluateSceneVisualState(
       squashX: 1,
       squashY: 1,
       poseId,
+      ...(obj.kind === 'button' ? { overrideButtonStyleId: obj.button.styleId } : {}),
     };
   }
 
